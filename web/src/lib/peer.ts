@@ -95,6 +95,16 @@ export function preferStereoOpus(sdp: string): string {
 
 export class PeerSession {
   readonly pc: RTCPeerConnection;
+  /**
+   * Network routes ("ICE candidates") found by type, for the Connection
+   * details panel. host = this device's own address, srflx = its public
+   * address seen via STUN, relay = a TURN relay. If a side only has host
+   * candidates, or nobody has relay ones, that usually explains a failure.
+   */
+  readonly localCandidates: Record<string, number> = {};
+  readonly remoteCandidates: Record<string, number> = {};
+  /** Last few errors, also for the details panel. */
+  readonly errors: string[] = [];
   private readonly channel: RTCDataChannel;
   private makingOffer = false;
   private ignoreOffer = false;
@@ -141,6 +151,7 @@ export class PeerSession {
         opts.sendSignal({ description: pc.localDescription!.toJSON() });
       } catch (err) {
         console.warn("[peer] negotiation failed", err);
+        this.noteError(err);
       } finally {
         this.makingOffer = false;
       }
@@ -148,7 +159,10 @@ export class PeerSession {
 
     // Trickle ICE: send each candidate as soon as it is found, rather than
     // waiting for all of them. Connections come up much faster this way.
-    pc.onicecandidate = ({ candidate }) => opts.sendSignal({ candidate: candidate ? candidate.toJSON() : null });
+    pc.onicecandidate = ({ candidate }) => {
+      if (candidate) count(this.localCandidates, candidateType(candidate.candidate));
+      opts.sendSignal({ candidate: candidate ? candidate.toJSON() : null });
+    };
 
     pc.oniceconnectionstatechange = () => {
       // An ICE restart gathers fresh candidates and often recovers a path
@@ -202,7 +216,10 @@ export class PeerSession {
   handleSignal(data: SignalData): void {
     this.queue = this.queue
       .then(() => this.applySignal(data))
-      .catch((err) => console.warn("[peer] signal error", err));
+      .catch((err) => {
+        console.warn("[peer] signal error", err);
+        this.noteError(err);
+      });
   }
 
   send(msg: PeerMessage): boolean {
@@ -270,6 +287,40 @@ export class PeerSession {
     return found;
   }
 
+  /** A snapshot of this connection for the Connection details panel. */
+  async diagnostics(): Promise<Record<string, unknown>> {
+    const pc = this.pc;
+    const bytes: Record<string, { sent: number; received: number }> = {};
+    (await pc.getStats()).forEach((s) => {
+      const r = s as Record<string, unknown>;
+      if (s.type !== "outbound-rtp" && s.type !== "inbound-rtp") return;
+      const kind = String(r.kind ?? "?");
+      bytes[kind] ??= { sent: 0, received: 0 };
+      if (s.type === "outbound-rtp") bytes[kind].sent += Number(r.bytesSent) || 0;
+      else bytes[kind].received += Number(r.bytesReceived) || 0;
+    });
+    return {
+      connection: pc.connectionState,
+      ice: pc.iceConnectionState,
+      gathering: pc.iceGatheringState,
+      signaling: pc.signalingState,
+      dataChannel: this.channel.readyState,
+      polite: this.opts.polite,
+      relayOnly: this.opts.iceTransportPolicy === "relay",
+      localCandidates: this.localCandidates,
+      remoteCandidates: this.remoteCandidates,
+      route: await this.getRoute(),
+      media: pc.getTransceivers().map((t) => `${t.mid ?? "-"}:${t.receiver.track.kind}:${t.currentDirection ?? t.direction}`),
+      bytes,
+      errors: this.errors,
+    };
+  }
+
+  private noteError(err: unknown): void {
+    this.errors.push(String((err as Error)?.message ?? err).slice(0, 160));
+    if (this.errors.length > 5) this.errors.shift();
+  }
+
   close(): void {
     this.closed = true;
     this.channel.close();
@@ -299,6 +350,7 @@ export class PeerSession {
       }
     } else {
       try {
+        if (data.candidate?.candidate) count(this.remoteCandidates, candidateType(data.candidate.candidate));
         await pc.addIceCandidate(data.candidate ?? undefined);
       } catch (err) {
         // Candidates for an offer we chose to ignore are expected to fail.
@@ -306,4 +358,12 @@ export class PeerSession {
       }
     }
   }
+}
+
+function candidateType(candidate: string): string {
+  return / typ (\w+)/.exec(candidate)?.[1] ?? "unknown";
+}
+
+function count(counter: Record<string, number>, key: string): void {
+  counter[key] = (counter[key] ?? 0) + 1;
 }

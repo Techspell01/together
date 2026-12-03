@@ -13,10 +13,19 @@ const VIDEO_ACCEPT = "video/*,.mkv,.mp4,.webm,.mov,.m4v";
 const IDLE_MS = 3000;
 const TIP_KEY = "together:headphones-tip";
 
+/** Partner is in the room but the direct connection isn't up (yet). */
+export interface LinkInfo {
+  failed: boolean;
+  attempt: number;
+  help: string;
+  onRetry(): void;
+}
+
 interface Props {
   engine: SyncEngine;
   call: CallEngine;
   screen: ScreenShare;
+  link?: LinkInfo;
 }
 
 const SURFACE_NAME = { browser: "a browser tab", window: "a window", monitor: "your whole screen" } as const;
@@ -164,7 +173,7 @@ function readTipDismissed(): boolean {
   }
 }
 
-export function Player({ engine, call, screen }: Props) {
+export function Player({ engine, call, screen, link }: Props) {
   const sync = useStore(engine);
   const av = useStore(call);
   const sc = useStore(screen);
@@ -458,6 +467,33 @@ export function Player({ engine, call, screen }: Props) {
         )}
 
         {stripVisible && <CamStrip call={call} partnerPresent={sync.partnerConnected} />}
+
+        {/* Make "not connected yet" impossible to miss: anything you play now
+            can't reach your partner until this goes away. */}
+        {link && (
+          <div className={`link-note ${link.failed ? "link-failed" : ""}`} aria-live="polite" data-testid="link-note">
+            {link.failed ? (
+              <>
+                <p className="link-title">Can't reach your partner's device</p>
+                <p className="link-help">{link.help}</p>
+                <button className="btn btn-primary btn-sm" onClick={link.onRetry}>
+                  Try again
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="link-title">
+                  <span className="link-spinner" aria-hidden />
+                  {link.attempt > 1 ? `Still connecting… (attempt ${link.attempt})` : "Connecting to your partner…"}
+                </p>
+                <p className="link-help">Your movie and cameras will show on their screen once you're connected.</p>
+                <button className="link" onClick={link.onRetry}>
+                  Taking long? Try again
+                </button>
+              </>
+            )}
+          </div>
+        )}
 
         <div className="controls">
           {sc.partnerScreen && (

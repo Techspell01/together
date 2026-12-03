@@ -166,6 +166,41 @@ export class RoomConnection {
     return this.session?.send({ t: "nudge" }) ?? false;
   }
 
+  /** "Try again": restart the connection on both sides (either side may ask). */
+  retry(): void {
+    const peer = this.remote;
+    if (!peer) return;
+    this.resets = 0; // the watchdog may keep retrying after a manual try too
+    this.gen++;
+    this.set({ attempt: this.snapshot.attempt + 1 });
+    this.signaling?.send({ reset: true, gen: this.gen });
+    this.startSession(peer);
+  }
+
+  /**
+   * Plain-text report for the "Connection details" panel. Nothing is sent
+   * anywhere: the user can copy it and share it when asking for help. It
+   * contains no names, room content or IP addresses, just states and counts.
+   */
+  async diagnostics(): Promise<string> {
+    const s = this.snapshot;
+    const sync = this.sync.getSnapshot();
+    const av = this.call.getSnapshot();
+    const screen = this.screen.getSnapshot();
+    const peer = this.session ? await this.session.diagnostics() : null;
+    const lines = [
+      `Together diagnostics — ${new Date().toISOString()}`,
+      `browser: ${navigator.userAgent}`,
+      `room: status=${s.status} signaling=${s.signaling} attempt=${s.attempt} unstable=${s.unstable} turn=${s.turn} relayOnly=${s.relayOnly}`,
+      `partner present: ${this.remote ? "yes" : "no"}  rtt: ${s.rttMs ?? "-"} ms`,
+      peer ? `peer: ${JSON.stringify(peer)}` : "peer: (no connection object)",
+      `movie: local=${sync.local ? "loaded" : "none"} partnerFile=${sync.partner ? "yes" : "no"} streamingOut=${sync.streamingOut} watchingPartner=${Boolean(sync.partnerMovie)}`,
+      `call: local=${av.local ? `${av.local.getVideoTracks().length}v/${av.local.getAudioTracks().length}a` : "off"} cam=${av.camOn} mic=${av.micOn} partnerStream=${Boolean(av.partnerStream)} partnerCam=${av.partnerCam}${av.error ? ` error="${av.error}"` : ""}`,
+      `screen: sharing=${Boolean(screen.sharing)} partnerSharing=${Boolean(screen.partnerScreen)}`,
+    ];
+    return lines.join("\n");
+  }
+
   leave(): void {
     this.left = true;
     clearInterval(this.watchdogTimer);

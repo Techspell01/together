@@ -83,7 +83,29 @@ test("relay-only test mode without a TURN server explains itself", async ({ brow
   for (const p of [a, b]) {
     await expect(p.getByTestId("room-status")).toHaveAttribute("data-status", "failed");
     await expect(p.getByTestId("failed-help")).toContainText("relay-only test mode");
+    // The failure is shown right on the player, where people are looking.
+    await expect(p.getByTestId("link-note")).toContainText("Can't reach your partner's device");
   }
+  // The details panel says why: no relay routes were found.
+  await a.getByText("Connection details").click();
+  await expect(a.getByTestId("diagnostics")).toContainText("turn=false");
+  await expect(a.getByTestId("diagnostics")).toContainText('"localCandidates":{}');
+});
+
+test("'Try again' restarts a stuck connection right away", async ({ browser }) => {
+  const a = await person(browser, breakFirstConnection);
+  const b = await person(browser, breakFirstConnection);
+  await createAndJoin(a, b);
+  // While stuck, the player says so (after a short grace period)...
+  await expect(a.getByTestId("link-note")).toContainText("Connecting to your partner");
+  // ...and offers a manual retry, which works long before the 12s watchdog would.
+  const clickedAt = Date.now();
+  await a.getByRole("button", { name: "Taking long? Try again" }).click();
+  for (const p of [a, b]) {
+    await expect(p.getByTestId("room-status")).toHaveAttribute("data-status", "connected", { timeout: 8000 });
+  }
+  expect(Date.now() - clickedAt).toBeLessThan(8000);
+  await expect(a.getByTestId("link-note")).toHaveCount(0);
 });
 
 test("the app is installable: manifest and icons are served", async ({ request }) => {

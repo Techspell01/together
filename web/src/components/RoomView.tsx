@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { LinkInfo } from "./Player";
 import type { RouteKind } from "../lib/peer";
 import type { RoomConnection, RoomSnapshot } from "../lib/room";
 import type { RoomError } from "../lib/signaling";
@@ -87,6 +88,11 @@ export function RoomView({ room, onLeave }: Props) {
     }
   };
 
+  const link: LinkInfo | undefined =
+    s.status === "linking" || s.status === "failed"
+      ? { failed: s.status === "failed", attempt: s.attempt, help: failedHelp(s), onRetry: () => room.retry() }
+      : undefined;
+
   const header = (
     <header className="topbar">
       <span className="brand brand-sm">Together</span>
@@ -150,7 +156,7 @@ export function RoomView({ room, onLeave }: Props) {
       )}
 
       {inRoom ? (
-        <Player engine={room.sync} call={room.call} screen={room.screen} />
+        <Player engine={room.sync} call={room.call} screen={room.screen} link={link} />
       ) : (
         s.status === "error" && (
           <section className="card room-card">
@@ -185,6 +191,8 @@ export function RoomView({ room, onLeave }: Props) {
         </footer>
       )}
 
+      {inRoom && <ConnectionDetails room={room} />}
+
       {/* `key` restarts the float-up animation for every heart received. */}
       {s.nudges > 0 && (
         <div key={s.nudges} className="nudge" data-testid="nudge" aria-live="polite">
@@ -192,5 +200,52 @@ export function RoomView({ room, onLeave }: Props) {
         </div>
       )}
     </main>
+  );
+}
+
+/**
+ * Troubleshooting panel: a plain-text snapshot of both connection layers that
+ * the user can copy and send to whoever helps them. Nothing leaves the
+ * device unless they paste it somewhere themselves.
+ */
+function ConnectionDetails({ room }: { room: RoomConnection }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let alive = true;
+    const load = () => void room.diagnostics().then((t) => alive && setText(t));
+    load();
+    const id = setInterval(load, 2000);
+    return () => {
+      alive = false;
+      clearInterval(id);
+    };
+  }, [open, room]);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      /* clipboard blocked: the text can still be selected by hand */
+    }
+  };
+
+  return (
+    <details className="details" onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>Connection details (for troubleshooting)</summary>
+      <p className="hint">
+        Something not working? Copy this on <b>both</b> devices and send it to whoever is helping you. It contains no
+        names, IP addresses or anything you watched.
+      </p>
+      <pre data-testid="diagnostics">{text || "Collecting…"}</pre>
+      <button className="btn btn-sm" onClick={copy}>
+        {copied ? "Copied ✓" : "Copy details"}
+      </button>
+    </details>
   );
 }
