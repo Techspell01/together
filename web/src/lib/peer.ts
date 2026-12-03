@@ -35,7 +35,21 @@ export interface PeerSessionOptions {
   onConnectionState(state: RTCPeerConnectionState): void;
   /** A media track arrived from the partner, grouped in the stream they sent it in. */
   onTrack(stream: MediaStream, receiver: RTCRtpReceiver): void;
+  /** A STUN/TURN server refused us (e.g. 401 wrong password, 486 quota). */
+  onIceServerError?(code: number, url: string): void;
 }
+
+/**
+ * Lower ceilings while the connection goes through a TURN relay: relay data
+ * is the one thing that costs someone money (or free quota), so we spend it
+ * carefully. Still fine for a laptop screen; direct connections keep the
+ * full SendProfile bitrates.
+ */
+const RELAY_CAPS: Record<string, { video: number; audio: number }> = {
+  movie: { video: 1_800_000, audio: 128_000 },
+  screen: { video: 1_800_000, audio: 128_000 },
+  cam: { video: 300_000, audio: 48_000 },
+};
 
 /** How to send one kind of media. Bitrates are upper bounds; WebRTC adapts below them. */
 export interface SendProfile {
@@ -113,6 +127,9 @@ export class PeerSession {
   private queue: Promise<void> = Promise.resolve();
   /** Our outgoing media slots, keyed "movie:video", "cam:audio", etc. */
   private readonly transceivers = new Map<string, RTCRtpTransceiver>();
+  private readonly profiles = new Map<string, SendProfile>();
+  /** True while traffic goes through a TURN relay (see setRelayed). */
+  private relayed = false;
   /** Previous byte counters, to turn cumulative stats into a bitrate. */
   private readonly lastBytes = new Map<string, { bytes: number; at: number }>();
 
@@ -169,7 +186,9 @@ export class PeerSession {
     // ("host lookup / unreachable") is routine noise, so it's skipped.
     pc.onicecandidateerror = (e) => {
       const ev = e as RTCPeerConnectionIceErrorEvent;
-      if (ev.errorCode !== 701) this.noteError(`ICE server ${ev.url}: ${ev.errorCode} ${ev.errorText}`);
+      if (ev.errorCode === 701) return;
+      this.noteError(`ICE server ${ev.url}: ${ev.errorCode} ${ev.errorText}`);
+      opts.onIceServerError?.(ev.errorCode, ev.url);
     };
 
     pc.oniceconnectionstatechange = () => {
@@ -197,6 +216,7 @@ export class PeerSession {
    * the partner can tell the movie apart from the webcam.
    */
   setOutgoing(slot: string, stream: MediaStream | null, container: MediaStream, profile: SendProfile): void {
+    this.profiles.set(slot, profile);
     for (const kind of ["video", "audio"] as const) {
       const track = stream?.getTracks().find((t) => t.kind === kind && t.readyState === "live") ?? null;
       if (track) track.contentHint = kind === "video" ? profile.videoHint : profile.audioHint;
@@ -208,11 +228,35 @@ export class PeerSession {
         const transceiver = this.pc.addTransceiver(track, {
           direction: "sendonly",
           streams: [container],
-          sendEncodings: [{ maxBitrate: kind === "video" ? profile.videoBitrate : profile.audioBitrate }],
+          sendEncodings: [{ maxBitrate: this.maxBitrate(slot, kind, profile) }],
         });
         this.transceivers.set(key, transceiver);
       }
     }
+  }
+
+  /**
+   * Switch bitrate ceilings when the route changes between direct and relayed.
+   * setParameters() changes an encoder's limits on the fly, with no
+   * renegotiation and no interruption.
+   */
+  setRelayed(relayed: boolean): void {
+    if (relayed === this.relayed) return;
+    this.relayed = relayed;
+    for (const [key, transceiver] of this.transceivers) {
+      const [slot, kind] = key.split(":") as [string, "video" | "audio"];
+      const profile = this.profiles.get(slot);
+      const params = transceiver.sender.getParameters();
+      if (!profile || !params.encodings?.length) continue;
+      params.encodings[0].maxBitrate = this.maxBitrate(slot, kind, profile);
+      transceiver.sender.setParameters(params).catch((err) => this.noteError(err));
+    }
+  }
+
+  private maxBitrate(slot: string, kind: "video" | "audio", profile: SendProfile): number {
+    const cap = RELAY_CAPS[slot];
+    if (this.relayed && cap) return cap[kind];
+    return kind === "video" ? profile.videoBitrate : profile.audioBitrate;
   }
 
   /**
@@ -315,6 +359,7 @@ export class PeerSession {
       dataChannel: this.channel.readyState,
       polite: this.opts.polite,
       relayOnly: this.opts.iceTransportPolicy === "relay",
+      relayBitrateCaps: this.relayed,
       localCandidates: this.localCandidates,
       remoteCandidates: this.remoteCandidates,
       route: await this.getRoute(),

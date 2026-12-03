@@ -150,6 +150,19 @@ To test the relay: open the app with `?relay=1` (e.g. `https://site/?relay=1#COD
 on both sides). That forces all traffic through TURN; the footer then shows
 "Relayed via TURN".
 
+### Spending relay data carefully (so it stays free)
+- Relay data is only used when a direct connection is impossible.
+- While relayed, the app lowers the bitrate ceilings (movie/screen 1.8 Mbps,
+  webcam 0.3 Mbps vs 6 / 0.9 Mbps direct) via `setParameters()`, with no
+  interruption, and suggests "I have this file too", which keeps the movie
+  off the relay entirely.
+- **Use your own relay:** anyone can paste their own free TURN account (e.g.
+  ExpressTURN, 1,000 GB/month, no card) in "Use your own relay"; it's tested
+  live, stored only in that browser, and replaces the shared relay for them,
+  so the shared free quota isn't a ceiling on how many people can use the app.
+- If a relay refuses (wrong login `401`, out of quota `486`/`508`), the app says
+  which, and offers "Add your own relay".
+
 ### Staying connected
 - **Stuck handshake:** if two browsers are still "linking" after 12s, one side
   (picked by comparing ids so they never both do it) throws its connection away
@@ -273,8 +286,8 @@ Object, and the website as a static-assets Worker.
 6. **(Optional) TURN relay:** see the TURN section above; set the values with
    `npx wrangler secret put TURN_KEY_ID` etc. in `worker/`. Then check it with
    `?relay=1` (the footer should say "Relayed via TURN").
-7. **Smoke-test the live site** (wait ~30s after a deploy for it to reach
-   every Cloudflare location):
+7. **Smoke-test the live site** (wait a minute after a deploy: twice, the very
+   first page load right after deploying didn't finish, then worked on retry):
    `PROD_URL=https://together.<your-subdomain>.workers.dev npx playwright test production --project=chromium`
 
 ### Later updates

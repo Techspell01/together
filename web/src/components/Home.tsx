@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { CODE_LENGTH, isValidRoomCode, normalizeRoomCode } from "../lib/roomCode";
 import { Doodle, Scribble } from "./Doodles";
+import { RelaySettings } from "./RelaySettings";
 
 interface Props {
   invitedCode: string | null;
@@ -84,6 +85,9 @@ export function Home({ invitedCode, onCreate, onJoin }: Props) {
       <p className="footnote">
         No accounts. Video and voice go straight between your two browsers, never through a server.
       </p>
+      <div className="home-extra">
+        <RelaySettings />
+      </div>
     </main>
   );
 }

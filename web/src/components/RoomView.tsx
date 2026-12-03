@@ -6,6 +6,7 @@ import type { RoomError } from "../lib/signaling";
 import { useRoom } from "../lib/useRoom";
 import { Player } from "./Player";
 import { HeartIcon } from "./icons";
+import { openRelaySettings, RelaySettings } from "./RelaySettings";
 
 interface Props {
   room: RoomConnection;
@@ -50,15 +51,29 @@ function failedHelp(s: RoomSnapshot): string {
   if (s.relayOnly && !s.turn) {
     return "You opened the room with ?relay=1 (relay-only test mode), but no relay (TURN) server is set up, so this can't connect. Remove ?relay=1 from the address, or configure TURN (see the README).";
   }
-  if (s.turn) {
-    return "Even the relay couldn't get through, so one of your networks blocks it (some strict office or college networks do). Try another network, such as a phone hotspot. We'll keep trying in the background.";
+  if (s.relayIssue === "quota") {
+    return s.ownRelay
+      ? "Your own relay is out of free data for this month (or full). Check its dashboard, or remove it below to use the shared relay."
+      : "The shared free relay has used up its data for this month (or is full). Add your own free relay: it takes two minutes and needs no card.";
   }
-  return "Some networks (strict college, office or mobile ones) block direct connections, and this app has no relay (TURN) server set up to fall back on. Try another network, such as a phone hotspot.";
+  if (s.relayIssue === "auth") {
+    return s.ownRelay
+      ? "Your own relay rejected the username or password. Check them under 'Use your own relay' below."
+      : "The shared relay isn't accepting connections right now. Add your own free relay: it takes two minutes and needs no card.";
+  }
+  if (s.turn) {
+    return "Even the relay couldn't get through, so one of your networks blocks it (some strict office or college networks do). Try another network, such as a phone hotspot, or add your own relay. We'll keep trying in the background.";
+  }
+  return "Your networks block direct connections, and no relay is available to fall back on. Add your own free relay (two minutes, no card), or try another network such as a phone hotspot.";
 }
 
 export function RoomView({ room, onLeave }: Props) {
   const s = useRoom(room);
   const [copied, setCopied] = useState(false);
+  const [heartsSent, setHeartsSent] = useState(0);
+  const sendHeart = () => {
+    if (room.sendNudge()) setHeartsSent((n) => n + 1);
+  };
   const inviteLink = `${location.origin}${location.pathname}#${s.code}`;
   const inRoom = s.status !== "connecting" && s.status !== "error";
 
@@ -90,7 +105,13 @@ export function RoomView({ room, onLeave }: Props) {
 
   const link: LinkInfo | undefined =
     s.status === "linking" || s.status === "failed"
-      ? { failed: s.status === "failed", attempt: s.attempt, help: failedHelp(s), onRetry: () => room.retry() }
+      ? {
+          failed: s.status === "failed",
+          attempt: s.attempt,
+          help: failedHelp(s),
+          onRetry: () => room.retry(),
+          onAddRelay: s.relayOnly && !s.turn ? undefined : openRelaySettings,
+        }
       : undefined;
 
   const header = (
@@ -116,7 +137,7 @@ export function RoomView({ room, onLeave }: Props) {
       {s.signaling === "reconnecting" && <span className="badge badge-warn">Reconnecting…</span>}
       <span className="spacer" />
       {s.status === "connected" && (
-        <button className="btn" onClick={() => room.sendNudge()}>
+        <button className="btn" onClick={sendHeart}>
           <HeartIcon /> Send a heart
         </button>
       )}
@@ -156,7 +177,14 @@ export function RoomView({ room, onLeave }: Props) {
       )}
 
       {inRoom ? (
-        <Player engine={room.sync} call={room.call} screen={room.screen} link={link} />
+        <Player
+          engine={room.sync}
+          call={room.call}
+          screen={room.screen}
+          link={link}
+          hearts={{ received: s.nudges, sent: heartsSent, send: sendHeart }}
+          relayed={s.route === "relay"}
+        />
       ) : (
         s.status === "error" && (
           <section className="card room-card">
@@ -192,13 +220,10 @@ export function RoomView({ room, onLeave }: Props) {
       )}
 
       {inRoom && <ConnectionDetails room={room} />}
-
-      {/* `key` restarts the float-up animation for every heart received. */}
-      {s.nudges > 0 && (
-        <div key={s.nudges} className="nudge" data-testid="nudge" aria-live="polite">
-          <HeartIcon size={72} />
-        </div>
+      {inRoom && (
+        <RelaySettings onChange={() => room.refreshRelaySettings(s.status === "failed" || s.status === "linking")} />
       )}
+
     </main>
   );
 }

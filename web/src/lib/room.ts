@@ -21,6 +21,7 @@
  */
 import { randomId, rememberRoom, tabPeerId } from "./ids";
 import { forceRelay, getIceServers, hasTurn } from "./iceServers";
+import { classifyRelayErrors, loadMyRelay, toIceServer, type RelayProblem } from "./myRelay";
 import { CAM_PROFILE, MOVIE_PROFILE, PeerSession, SCREEN_PROFILE, type RouteKind, type VideoStats } from "./peer";
 import { ScreenShare } from "./screen";
 import { CallEngine } from "./call";
@@ -59,6 +60,10 @@ export interface RoomSnapshot {
   attempt: number;
   /** Connected, but the partner has stopped answering pings. */
   unstable: boolean;
+  /** This person uses their own relay (saved in this browser). */
+  ownRelay: boolean;
+  /** A relay refused us: wrong login, or out of free data. */
+  relayIssue?: RelayProblem;
 }
 
 const PING_INTERVAL_MS = 2000;
@@ -131,6 +136,7 @@ export class RoomConnection {
       relayOnly: forceRelay(),
       attempt: 1,
       unstable: false,
+      ownRelay: loadMyRelay() !== null,
     };
     this.sync = new SyncEngine({
       me: this.self.peerId,
@@ -166,6 +172,21 @@ export class RoomConnection {
     return this.session?.send({ t: "nudge" }) ?? false;
   }
 
+  /**
+   * Re-read "Use your own relay" (call after it's saved or removed). It's used
+   * from the next connection attempt; pass `reconnect` to apply it right away.
+   */
+  refreshRelaySettings(reconnect = false): void {
+    this.set({ ownRelay: loadMyRelay() !== null, turn: hasTurn(this.currentIceServers()), relayIssue: undefined });
+    if (reconnect && this.remote) this.retry();
+  }
+
+  /** STUN + your own relay if you saved one, else the shared relay. */
+  private currentIceServers(): RTCIceServer[] {
+    const own = loadMyRelay();
+    return getIceServers(this.iceFromServer, own ? toIceServer(own) : null);
+  }
+
   /** "Try again": restart the connection on both sides (either side may ask). */
   retry(): void {
     const peer = this.remote;
@@ -191,7 +212,7 @@ export class RoomConnection {
     const lines = [
       `Together diagnostics — ${new Date().toISOString()}`,
       `browser: ${navigator.userAgent}`,
-      `room: status=${s.status} signaling=${s.signaling} attempt=${s.attempt} unstable=${s.unstable} turn=${s.turn} relayOnly=${s.relayOnly}`,
+      `room: status=${s.status} signaling=${s.signaling} attempt=${s.attempt} unstable=${s.unstable} turn=${s.turn} relayOnly=${s.relayOnly} ownRelay=${s.ownRelay} relayIssue=${s.relayIssue ?? "-"}`,
       `partner present: ${this.remote ? "yes" : "no"}  rtt: ${s.rttMs ?? "-"} ms`,
       peer ? `peer: ${JSON.stringify(peer)}` : "peer: (no connection object)",
       `movie: local=${sync.local ? "loaded" : "none"} partnerFile=${sync.partner ? "yes" : "no"} streamingOut=${sync.streamingOut} watchingPartner=${Boolean(sync.partnerMovie)}`,
@@ -230,7 +251,7 @@ export class RoomConnection {
         onWelcome: (peers, iceServers) => {
           rememberRoom(this.snapshot.code);
           this.iceFromServer = iceServers;
-          this.set({ turn: hasTurn(iceServers) });
+          this.refreshRelaySettings();
           if (peers[0]) this.partnerPresent(peers[0]);
           else if (this.session) this.partnerGone(); // they left while our socket was down
           else this.set({ status: "waiting" });
@@ -296,12 +317,17 @@ export class RoomConnection {
     const session = new PeerSession({
       // Deterministic and opposite on the two sides: exactly one is polite.
       polite: this.self.peerId < peer.peerId,
-      iceServers: getIceServers(this.iceFromServer),
+      iceServers: this.currentIceServers(),
       iceTransportPolicy: this.snapshot.relayOnly ? "relay" : "all",
       // Captured once: a late message from this connection keeps its own
       // attempt number even after a newer attempt has started.
       sendSignal: (data) => this.signaling?.send({ ...data, gen }),
       onMessage: (msg) => this.onPeerMessage(msg),
+      onIceServerError: (code, url) => {
+        if (this.session !== session || !/^turns?:/i.test(url)) return;
+        const issue = classifyRelayErrors([code]);
+        if (issue !== "unreachable") this.set({ relayIssue: issue });
+      },
       onTrack: (stream, receiver) => {
         this.sync.addRemoteStream(stream, receiver);
         this.call.addRemoteStream(stream);
@@ -394,7 +420,10 @@ export class RoomConnection {
     const ping = () => this.session?.send({ t: "ping", at: performance.now() });
     const route = async () => {
       const r = await this.session?.getRoute();
-      if (r && r !== this.snapshot.route) this.set({ route: r });
+      if (!r) return;
+      // Through a relay, send less: relay data is the scarce resource.
+      this.session?.setRelayed(r === "relay");
+      if (r !== this.snapshot.route) this.set({ route: r });
     };
     const quality = async () => {
       const sync = this.sync.getSnapshot();

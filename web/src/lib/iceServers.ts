@@ -8,9 +8,13 @@
  */
 const STUN: RTCIceServer = { urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"] };
 
-/** Google STUN plus whatever relay the signaling server handed us. */
-export function getIceServers(fromServer: RTCIceServer[] = []): RTCIceServer[] {
-  return [STUN, ...fromServer];
+/**
+ * Google STUN plus a relay: your own if you set one up ("Use your own relay"),
+ * otherwise the shared one the signaling server handed us. Your own replaces
+ * the shared one, so the shared free quota is saved for people without one.
+ */
+export function getIceServers(fromServer: RTCIceServer[] = [], own?: RTCIceServer | null): RTCIceServer[] {
+  return own ? [STUN, own] : [STUN, ...fromServer];
 }
 
 export function hasTurn(servers: RTCIceServer[]): boolean {

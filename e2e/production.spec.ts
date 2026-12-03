@@ -88,4 +88,10 @@ test("live site: works through the TURN relay when a direct path is impossible",
   // Webcams through the relay.
   await a.getByTestId("self-tile").getByRole("button", { name: "Turn on camera & mic" }).click();
   await expect(b.getByTestId("partner-tile")).toHaveAttribute("data-cam", "on");
+
+  // Relay data is precious: the lower bitrate ceilings switch on, and the
+  // viewer is told how to get full quality.
+  await a.getByText("Connection details").click();
+  await expect(a.getByTestId("diagnostics")).toContainText('"relayBitrateCaps":true', { timeout: 15_000 });
+  await expect(b.getByTestId("relay-tip")).toContainText("I have this file too");
 });

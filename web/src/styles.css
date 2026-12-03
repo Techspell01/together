@@ -501,13 +501,49 @@ input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.3); }
   padding: 10px 12px; margin: 8px 0;
 }
 
-/* ---------- received heart ---------- */
-.nudge {
-  position: fixed; left: 50%; bottom: 12vh; z-index: 50;
-  color: var(--ink); pointer-events: none;
-  animation: heart-float 2.2s var(--ease) forwards;
+/* ---------- hearts ----------
+   Inside the stage (so they show in fullscreen), rising along the right edge,
+   away from the middle of the movie, and never clickable. */
+.hearts { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
+.heart-float {
+  position: absolute; right: calc(26px + var(--x, 0px)); bottom: 96px;
+  color: var(--chalk);
+  filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.75));
+  animation: heart-rise 2.6s var(--ease) forwards;
 }
-.nudge path { stroke-dasharray: 80; stroke-dashoffset: 80; animation: draw 0.6s var(--ease) forwards; }
+.heart-float.mine { opacity: 0.85; animation-duration: 2.2s; }
+.heart-float path:first-child { stroke-dasharray: 80; stroke-dashoffset: 80; animation: draw 0.5s var(--ease) forwards; }
+.heart-float:not(.mine) path:first-child { animation: none; stroke-dashoffset: 0; }
+.stage.empty .heart-float { color: var(--ink); filter: none; }
+@keyframes heart-rise {
+  0% { opacity: 0; transform: translate(0, 0) scale(0.4) rotate(-14deg); }
+  12% { opacity: 1; transform: translate(0, -14px) scale(1.12) rotate(8deg); }
+  40% { transform: translate(-12px, -110px) scale(1) rotate(-6deg); }
+  70% { opacity: 0.9; transform: translate(6px, -190px) scale(0.95) rotate(5deg); }
+  100% { opacity: 0; transform: translate(-8px, -260px) scale(0.85) rotate(-4deg); }
+}
+
+/* ---------- own relay settings ---------- */
+.link-actions { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.home-extra { width: 100%; max-width: 440px; position: relative; z-index: 1; }
+.relay-settings summary { display: inline-flex; align-items: center; gap: 8px; }
+.pill { font-size: 0.75rem; padding: 0 8px; border: 1.5px solid var(--ink); border-radius: var(--wobble-pill); color: var(--ink); text-decoration: none; }
+.relay-body { margin-top: 10px; padding: 14px 16px; border: 2px dashed var(--ink); border-radius: var(--wobble-box); background: var(--paper); color: var(--ink-2); }
+.relay-body .hint:first-child { margin-top: 0; }
+.relay-body a { color: var(--ink); }
+.relay-steps { margin: 8px 0 12px; padding-left: 22px; line-height: 1.5; }
+.relay-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: end; }
+.relay-form label { display: flex; flex-direction: column; gap: 4px; font-size: 0.95rem; color: var(--ink); }
+.relay-form input {
+  min-width: 0; background: var(--paper); border: 2px solid var(--ink); border-radius: var(--wobble-soft);
+  padding: 6px 10px; font-size: 1rem; outline: none;
+}
+.relay-form input:focus { box-shadow: 2px 2px 0 var(--ink); }
+.relay-actions { grid-column: 1 / -1; display: flex; gap: 10px; flex-wrap: wrap; }
+.relay-status { margin: 10px 0 0; font-size: 1rem; }
+.relay-status.ok { color: var(--ink); }
+.relay-status.bad { color: var(--ink); text-decoration: underline wavy; text-underline-offset: 4px; }
+@media (max-width: 600px) { .relay-form { grid-template-columns: 1fr; } }
 
 /* ---------- keyframes ---------- */
 @keyframes draw { to { stroke-dashoffset: 0; } }
@@ -535,12 +571,7 @@ input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.3); }
   85% { opacity: 1; transform: translate(-50%, 0) rotate(-1.5deg); }
   100% { opacity: 0; transform: translate(-50%, -6px) rotate(-1.5deg); }
 }
-@keyframes heart-float {
-  0% { opacity: 0; transform: translate(-50%, 0) scale(0.5) rotate(-10deg); }
-  15% { opacity: 1; transform: translate(-50%, -20px) scale(1.1) rotate(6deg); }
-  45% { transform: translate(-46%, -18vh) scale(1) rotate(-6deg); }
-  100% { opacity: 0; transform: translate(-54%, -42vh) scale(0.9) rotate(8deg); }
-}
+
 
 /* ---------- small screens ---------- */
 @media (max-width: 600px) {
@@ -575,5 +606,5 @@ input[type="range"]:hover::-webkit-slider-thumb { transform: scale(1.3); }
 /* Respect "reduce motion": keep the look, drop the movement. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
-  .doodle path, .scribble path, .nudge path { stroke-dashoffset: 0; }
+  .doodle path, .scribble path, .heart-float path { stroke-dashoffset: 0; }
 }

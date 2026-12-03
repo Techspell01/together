@@ -6,7 +6,7 @@ import { subtitleFileToUrl } from "../lib/subtitles";
 import type { ScreenShare } from "../lib/screen";
 import type { SyncEngine } from "../lib/sync";
 import { CamStrip } from "./CamStrip";
-import { CamIcon, FullscreenIcon, MicIcon, MonitorIcon, PauseIcon, PeopleIcon, PlayIcon, VolumeIcon } from "./icons";
+import { CamIcon, FullscreenIcon, HeartIcon, MicIcon, MonitorIcon, PauseIcon, PeopleIcon, PlayIcon, VolumeIcon } from "./icons";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const VIDEO_ACCEPT = "video/*,.mkv,.mp4,.webm,.mov,.m4v";
@@ -19,13 +19,27 @@ export interface LinkInfo {
   attempt: number;
   help: string;
   onRetry(): void;
+  /** Offer "Add your own relay" (when a relay is what's missing or failing). */
+  onAddRelay?(): void;
 }
+
+/** Hearts received from / sent to the partner, and how to send one. */
+export interface Hearts {
+  received: number;
+  sent: number;
+  send(): void;
+}
+
+const HEART_MS = 2600;
 
 interface Props {
   engine: SyncEngine;
   call: CallEngine;
   screen: ScreenShare;
   link?: LinkInfo;
+  hearts: Hearts;
+  /** The connection currently goes through a TURN relay. */
+  relayed: boolean;
 }
 
 const SURFACE_NAME = { browser: "a browser tab", window: "a window", monitor: "your whole screen" } as const;
@@ -173,7 +187,30 @@ function readTipDismissed(): boolean {
   }
 }
 
-export function Player({ engine, call, screen, link }: Props) {
+/**
+ * Floating hearts, drawn inside the stage so they also show in fullscreen.
+ * They rise along the right edge, away from the middle of the movie, and
+ * can't be clicked (pointer-events: none), so they never get in the way.
+ */
+function useFloatingHearts(received: number, sent: number) {
+  const [hearts, setHearts] = useState<{ id: number; mine: boolean; x: number }[]>([]);
+  const nextId = useRef(0);
+  const spawn = (mine: boolean) => {
+    const id = ++nextId.current;
+    const x = Math.round(Math.random() * 46); // a little sideways scatter
+    setHearts((h) => [...h, { id, mine, x }]);
+    setTimeout(() => setHearts((h) => h.filter((heart) => heart.id !== id)), HEART_MS);
+  };
+  const seen = useRef({ received, sent });
+  useEffect(() => {
+    if (received > seen.current.received) spawn(false);
+    if (sent > seen.current.sent) spawn(true);
+    seen.current = { received, sent };
+  }, [received, sent]);
+  return hearts;
+}
+
+export function Player({ engine, call, screen, link, hearts, relayed }: Props) {
   const sync = useStore(engine);
   const av = useStore(call);
   const sc = useStore(screen);
@@ -196,6 +233,7 @@ export function Player({ engine, call, screen, link }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const subsInput = useRef<HTMLInputElement>(null);
   const m = useMediaState(video);
+  const floatingHearts = useFloatingHearts(hearts.received, hearts.sent);
   const fullscreen = useFullscreen(stage);
 
   /** Watching the partner's live stream instead of our own file. */
@@ -278,10 +316,16 @@ export function Player({ engine, call, screen, link }: Props) {
   // Keyboard shortcuts, unless the user is typing or focused on a control.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement).closest("input, select, textarea, button")) return;
+      const target = e.target as HTMLElement;
+      // Typing somewhere (room code, relay settings, seek slider): not a shortcut.
+      if (target.closest("input, select, textarea, [contenteditable]")) return;
+      // A focused button already reacts to Space/Enter itself; letting those
+      // through too would trigger twice. Letter shortcuts are fine.
+      if (target.closest("button") && (e.key === " " || e.key === "Enter")) return;
       const key = e.key.toLowerCase();
       if (key === "f") void fullscreen.toggle();
       else if (key === "m") call.toggleMic();
+      else if (key === "h") hearts.send();
       else if (!hasMovie) return;
       else if (key === " " || key === "k") engine.toggle();
       else if (key === "arrowleft") engine.seekBy(-5);
@@ -293,7 +337,7 @@ export function Player({ engine, call, screen, link }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, call, hasMovie, fullscreen]);
+  }, [engine, call, hasMovie, fullscreen, hearts]);
 
   const pickFile = (f: File | undefined) => f && setFile(f);
   const onDrop = (e: DragEvent) => {
@@ -468,6 +512,19 @@ export function Player({ engine, call, screen, link }: Props) {
 
         {stripVisible && <CamStrip call={call} partnerPresent={sync.partnerConnected} />}
 
+        <div className="hearts" aria-hidden>
+          {floatingHearts.map((h) => (
+            <span
+              key={h.id}
+              className={`heart-float ${h.mine ? "mine" : ""}`}
+              style={{ "--x": `${h.x}px` } as React.CSSProperties}
+              data-testid={h.mine ? "heart-sent" : "nudge"}
+            >
+              <HeartIcon size={h.mine ? 34 : 48} filled={!h.mine} />
+            </span>
+          ))}
+        </div>
+
         {/* Make "not connected yet" impossible to miss: anything you play now
             can't reach your partner until this goes away. */}
         {link && (
@@ -476,9 +533,16 @@ export function Player({ engine, call, screen, link }: Props) {
               <>
                 <p className="link-title">Can't reach your partner's device</p>
                 <p className="link-help">{link.help}</p>
-                <button className="btn btn-primary btn-sm" onClick={link.onRetry}>
-                  Try again
-                </button>
+                <div className="link-actions">
+                  <button className="btn btn-primary btn-sm" onClick={link.onRetry}>
+                    Try again
+                  </button>
+                  {link.onAddRelay && (
+                    <button className="btn btn-sm" onClick={link.onAddRelay}>
+                      Add your own relay
+                    </button>
+                  )}
+                </div>
               </>
             ) : (
               <>
@@ -574,6 +638,15 @@ export function Player({ engine, call, screen, link }: Props) {
             </>
           )}
           <span className="controls-spacer" />
+          <button
+            className="ctl"
+            aria-label="Send heart"
+            title="Send a heart (H)"
+            onClick={hearts.send}
+            disabled={!sync.partnerConnected}
+          >
+            <HeartIcon />
+          </button>
           {sc.supported && (
             <button
               className={`ctl ${sc.sharing ? "ctl-live" : ""}`}
@@ -630,6 +703,18 @@ export function Player({ engine, call, screen, link }: Props) {
         </p>
       )}
       {av.partial && <p className="banner banner-warn">{av.partial}</p>}
+      {relayed && viewing && (
+        <p className="banner banner-tip" data-testid="relay-tip">
+          You're connected through a relay (your networks block direct connections), so the movie comes in at a
+          lower quality to save data. Have the same file? Click <b>I have this file too</b> for full quality.
+        </p>
+      )}
+      {relayed && sync.streamingOut && (
+        <p className="banner banner-tip" data-testid="relay-tip">
+          Connected through a relay, so your movie is sent at a lower quality to save data. For full quality, your
+          partner can play their own copy ("I have this file too").
+        </p>
+      )}
       {sc.error && (
         <p className="banner banner-bad">
           {sc.error}{" "}
@@ -676,7 +761,7 @@ export function Player({ engine, call, screen, link }: Props) {
         {hasMovie && (
           <span className="shortcuts">
             <kbd>Space</kbd> play · <kbd>←</kbd>
-            <kbd>→</kbd> skip · <kbd>F</kbd> fullscreen · <kbd>M</kbd> mic
+            <kbd>→</kbd> skip · <kbd>F</kbd> fullscreen · <kbd>M</kbd> mic · <kbd>H</kbd> heart
           </span>
         )}
         {src ? (

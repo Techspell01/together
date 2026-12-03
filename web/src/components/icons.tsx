@@ -91,10 +91,16 @@ export const PauseIcon = () => (
   </Doodle>
 );
 
-/** The heart from the app icon: outline plus a few hatching strokes. */
-export const HeartIcon = ({ size = 20 }: { size?: number }) => (
+/**
+ * The heart from the app icon: outline plus a few hatching strokes, or
+ * `filled` (used for hearts you receive, so they stand out over the movie).
+ */
+export const HeartIcon = ({ size = 20, filled = false }: { size?: number; filled?: boolean }) => (
   <Doodle size={size}>
-    <path d="M12 20.3C6.6 16.6 3.2 13.1 3.5 9c.2-2.9 2.4-4.8 4.9-4.6 1.6.1 2.8 1 3.6 2.4.8-1.5 2.1-2.4 3.8-2.4 2.6 0 4.6 2.1 4.6 4.9 0 4-3.6 7.4-8.4 11z" />
-    <path d="M7.5 10.2l3.4-.3M7.4 12.9l6.6-.4M9.4 15.6l4.6-.3" strokeWidth="1.6" />
+    <path
+      d="M12 20.3C6.6 16.6 3.2 13.1 3.5 9c.2-2.9 2.4-4.8 4.9-4.6 1.6.1 2.8 1 3.6 2.4.8-1.5 2.1-2.4 3.8-2.4 2.6 0 4.6 2.1 4.6 4.9 0 4-3.6 7.4-8.4 11z"
+      fill={filled ? "currentColor" : "none"}
+    />
+    {!filled && <path d="M7.5 10.2l3.4-.3M7.4 12.9l6.6-.4M9.4 15.6l4.6-.3" strokeWidth="1.6" />}
   </Doodle>
 );
