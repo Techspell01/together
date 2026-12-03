@@ -76,3 +76,11 @@ test("'Use your own relay': validate, test, save, use, remove", async ({ browser
   await expect(a.getByTestId("relay-status")).toContainText("Using the shared relay again");
   await expect(a.getByTestId("diagnostics")).toContainText("ownRelay=false");
 });
+
+test("if the app's code fails to load, a Reload message appears instead of a blank page", async ({ browser }) => {
+  const page = await person(browser);
+  await page.route("**/src/main.tsx*", (route) => route.abort()); // simulate the script failing to load
+  await page.goto("/");
+  await expect(page.getByText("Together didn't finish loading.")).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByRole("button", { name: "Reload" })).toBeVisible();
+});

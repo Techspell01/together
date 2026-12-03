@@ -495,7 +495,6 @@ export class SyncEngine extends Store<SyncSnapshot> {
     };
     draw();
     const track = canvas.captureStream(30).getVideoTracks()[0];
-    track.contentHint = "motion";
     this.relay = {
       track,
       stop: () => {

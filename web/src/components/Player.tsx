@@ -705,14 +705,9 @@ export function Player({ engine, call, screen, link, hearts, relayed }: Props) {
       {av.partial && <p className="banner banner-warn">{av.partial}</p>}
       {relayed && viewing && (
         <p className="banner banner-tip" data-testid="relay-tip">
-          You're connected through a relay (your networks block direct connections), so the movie comes in at a
-          lower quality to save data. Have the same file? Click <b>I have this file too</b> for full quality.
-        </p>
-      )}
-      {relayed && sync.streamingOut && (
-        <p className="banner banner-tip" data-testid="relay-tip">
-          Connected through a relay, so your movie is sent at a lower quality to save data. For full quality, your
-          partner can play their own copy ("I have this file too").
+          You're connected through a relay (your networks block direct connections). The movie still comes in at
+          full quality. Have the same file? <b>I have this file too</b> plays your own copy with zero delay and saves
+          relay data.
         </p>
       )}
       {sc.error && (

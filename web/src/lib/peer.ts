@@ -40,14 +40,13 @@ export interface PeerSessionOptions {
 }
 
 /**
- * Lower ceilings while the connection goes through a TURN relay: relay data
- * is the one thing that costs someone money (or free quota), so we spend it
- * carefully. Still fine for a laptop screen; direct connections keep the
- * full SendProfile bitrates.
+ * Lower ceilings while the connection goes through a TURN relay, for the
+ * webcams only: small face tiles look the same at a lower bitrate, and relay
+ * data is the one thing that costs free quota. The movie and screen share
+ * are deliberately NOT capped: the person watching should see the movie as
+ * clearly as the person sharing it, relay or not.
  */
 const RELAY_CAPS: Record<string, { video: number; audio: number }> = {
-  movie: { video: 1_800_000, audio: 128_000 },
-  screen: { video: 1_800_000, audio: 128_000 },
   cam: { video: 300_000, audio: 48_000 },
 };
 
@@ -56,25 +55,28 @@ export interface SendProfile {
   videoBitrate: number;
   audioBitrate: number;
   /**
-   * "motion": under pressure keep the frame rate and lower the resolution.
-   * "speech"/"music": tell the audio pipeline what it is carrying.
+   * How the encoder copes when the network can't carry the full bitrate:
+   * "motion" keeps the frame rate and lowers the resolution first; "" (no
+   * hint) balances both, which keeps a movie sharper. "speech"/"music" tell
+   * the audio pipeline what it is carrying.
    */
   videoHint: string;
   audioHint: string;
 }
 
 const MOVIE_AUDIO_BITRATE = 256_000;
+/** Up to 8 Mbps: enough for crisp 1080p. WebRTC uses less if the network can't. */
 export const MOVIE_PROFILE: SendProfile = {
-  videoBitrate: 6_000_000,
+  videoBitrate: 8_000_000,
   audioBitrate: MOVIE_AUDIO_BITRATE,
-  videoHint: "motion",
+  videoHint: "", // balanced: don't sacrifice sharpness first
   audioHint: "music",
 };
 /** Screen share: usually a video playing in a tab, so treat it like the movie. */
 export const SCREEN_PROFILE: SendProfile = {
-  videoBitrate: 6_000_000,
+  videoBitrate: 8_000_000,
   audioBitrate: MOVIE_AUDIO_BITRATE,
-  videoHint: "motion",
+  videoHint: "",
   audioHint: "music",
 };
 export const CAM_PROFILE: SendProfile = {
@@ -360,6 +362,10 @@ export class PeerSession {
       polite: this.opts.polite,
       relayOnly: this.opts.iceTransportPolicy === "relay",
       relayBitrateCaps: this.relayed,
+      // The ceiling each outgoing stream really has right now, e.g. "movie:video": 8000000.
+      maxBitrates: Object.fromEntries(
+        [...this.transceivers].map(([key, t]) => [key, t.sender.getParameters().encodings?.[0]?.maxBitrate ?? null]),
+      ),
       localCandidates: this.localCandidates,
       remoteCandidates: this.remoteCandidates,
       route: await this.getRoute(),

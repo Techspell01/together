@@ -15,7 +15,13 @@ const PROD = process.env.PROD_URL?.replace(/\/$/, "");
 test.skip(!PROD, "set PROD_URL to test the live site");
 
 async function person(browser: Browser): Promise<Page> {
-  return (await track(browser.newContext())).newPage();
+  const page = await (await track(browser.newContext())).newPage();
+  // If the live site ever misbehaves (e.g. right after a deploy), say exactly
+  // which file failed or what error the page hit.
+  page.on("response", (r) => r.status() >= 400 && console.log(`[live] HTTP ${r.status()} ${r.url()}`));
+  page.on("requestfailed", (r) => console.log(`[live] request failed ${r.url()}: ${r.failure()?.errorText}`));
+  page.on("pageerror", (e) => console.log(`[live] page error: ${e.message}`));
+  return page;
 }
 
 test("live site: connect with a code, stream a movie, webcams, both directions", async ({ browser }) => {
@@ -89,9 +95,11 @@ test("live site: works through the TURN relay when a direct path is impossible",
   await a.getByTestId("self-tile").getByRole("button", { name: "Turn on camera & mic" }).click();
   await expect(b.getByTestId("partner-tile")).toHaveAttribute("data-cam", "on");
 
-  // Relay data is precious: the lower bitrate ceilings switch on, and the
-  // viewer is told how to get full quality.
+  // On a relay, only the webcam tile is trimmed; the movie keeps full quality
+  // so the viewer sees it as clearly as the sharer.
   await a.getByText("Connection details").click();
   await expect(a.getByTestId("diagnostics")).toContainText('"relayBitrateCaps":true', { timeout: 15_000 });
-  await expect(b.getByTestId("relay-tip")).toContainText("I have this file too");
+  await expect(a.getByTestId("diagnostics")).toContainText('"movie:video":8000000');
+  await expect(a.getByTestId("diagnostics")).toContainText('"cam:video":300000');
+  await expect(b.getByTestId("relay-tip")).toContainText("full quality");
 });

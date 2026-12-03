@@ -23,6 +23,19 @@
       </filter>
     </svg>
     <div id="root"></div>
+    <script>
+      // Safety net: if the app hasn't started after 10s (e.g. a file failed to
+      // load right after an update), offer a reload instead of a blank page.
+      setTimeout(function () {
+        var root = document.getElementById("root");
+        if (root && !root.hasChildNodes()) {
+          root.innerHTML =
+            '<div style="font-family:Patrick Hand,system-ui,sans-serif;font-size:20px;padding:48px 16px;text-align:center">' +
+            "<p>Together didn't finish loading.</p>" +
+            '<button onclick="location.reload()" style="font:inherit;padding:8px 22px;border:2.5px solid #141414;border-radius:999px;background:#fffefb;cursor:pointer">Reload</button></div>';
+        }
+      }, 10000);
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

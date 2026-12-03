@@ -152,10 +152,11 @@ on both sides). That forces all traffic through TURN; the footer then shows
 
 ### Spending relay data carefully (so it stays free)
 - Relay data is only used when a direct connection is impossible.
-- While relayed, the app lowers the bitrate ceilings (movie/screen 1.8 Mbps,
-  webcam 0.3 Mbps vs 6 / 0.9 Mbps direct) via `setParameters()`, with no
-  interruption, and suggests "I have this file too", which keeps the movie
-  off the relay entirely.
+- The movie and screen share are **never** reduced on a relay: the viewer gets
+  the same quality as the sharer (up to 8 Mbps, about 4–5 GB for a 2-hour movie
+  through a relay). Only the webcam tiles use a lower ceiling while relayed
+  (0.3 vs 0.9 Mbps, via `setParameters()`, no interruption). The app suggests
+  "I have this file too", which keeps the movie off the relay entirely.
 - **Use your own relay:** anyone can paste their own free TURN account (e.g.
   ExpressTURN, 1,000 GB/month, no card) in "Use your own relay"; it's tested
   live, stored only in that browser, and replaces the shared relay for them,
