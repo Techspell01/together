@@ -1,5 +1,8 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { closeTracked, track } from "./helpers";
 import { MOVIE_45, MOVIE_60, SUBS_SRT } from "./fixtures";
+
+test.afterEach(closeTracked);
 
 interface VideoState {
   t: number;
@@ -8,7 +11,7 @@ interface VideoState {
 }
 
 async function person(browser: Browser): Promise<Page> {
-  return (await browser.newContext()).newPage();
+  return (await track(browser.newContext())).newPage();
 }
 
 async function connectedPair(browser: Browser): Promise<[Page, Page]> {

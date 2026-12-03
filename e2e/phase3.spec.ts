@@ -1,11 +1,14 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { closeTracked, track } from "./helpers";
 import { MOVIE_60 } from "./fixtures";
+
+test.afterEach(closeTracked);
 
 // The browsers launch with a fake camera (test pattern) and fake mic (a beep);
 // see the launch args in playwright.config.ts.
 
 async function person(browser: Browser): Promise<Page> {
-  return (await browser.newContext()).newPage();
+  return (await track(browser.newContext())).newPage();
 }
 
 async function connectedPair(browser: Browser): Promise<[Page, Page]> {
@@ -55,6 +58,17 @@ test("webcams and mics: turn on, see each other, mute and camera off", async ({ 
   await expect(b.getByTestId("cam-strip")).toBeHidden();
   await b.getByRole("button", { name: "Show webcams" }).click();
   await expect(b.getByTestId("cam-strip")).toBeVisible();
+});
+
+test("the webcam strip's button works while a movie is loaded (controls don't block it)", async ({ browser }) => {
+  const [a, b] = await connectedPair(browser);
+  await a.getByTestId("file-input").setInputFiles(MOVIE_60);
+  await expect(b.getByTestId("remote-video")).toBeVisible();
+  // Regression: the control bar's gradient used to sit over the strip and eat this click.
+  await a.getByTestId("self-tile").getByRole("button", { name: "Turn on camera & mic" }).click({ timeout: 5000 });
+  await b.getByTestId("self-tile").getByRole("button", { name: "Turn on camera & mic" }).click({ timeout: 5000 });
+  await expect(a.getByTestId("partner-tile")).toHaveAttribute("data-cam", "on");
+  await expect(b.getByTestId("partner-tile")).toHaveAttribute("data-cam", "on");
 });
 
 test("blocked camera permission shows a helpful message", async ({ browser }) => {

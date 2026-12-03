@@ -11,7 +11,10 @@
     "build": "npm run build -w web",
     "typecheck": "npm run typecheck -w web && npm run typecheck -w worker",
     "test": "vitest run web/src worker/src",
-    "test:e2e": "playwright test"
+    "test:e2e": "playwright test",
+    "tour": "node tools/tour.mjs",
+    "deploy:signal": "npm run deploy -w worker",
+    "deploy:web": "npm run build && cd web && wrangler deploy"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.2",

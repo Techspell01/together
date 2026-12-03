@@ -1,5 +1,8 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { closeTracked, track } from "./helpers";
 import { MOVIE_60 } from "./fixtures";
+
+test.afterEach(closeTracked);
 
 /**
  * The browser's screen picker can't be clicked by automation, so most tests
@@ -8,7 +11,7 @@ import { MOVIE_60 } from "./fixtures";
  * real code. The last test uses Chrome's real screen capture.
  */
 async function person(browser: Browser, share?: { audio: boolean }): Promise<Page> {
-  const page = await (await browser.newContext()).newPage();
+  const page = await (await track(browser.newContext())).newPage();
   if (share) {
     await page.addInitScript((withAudio: boolean) => {
       navigator.mediaDevices.getDisplayMedia = async () => {

@@ -88,6 +88,8 @@ export class RoomConnection {
   /** When we started (re)trying to reach the partner; null once connected. */
   private linkSince: number | null = null;
   private resets = 0;
+  /** Connection attempt number, stamped on every signal (see Signal in signaling.ts). */
+  private gen = 0;
   private lastPongAt = 0;
   private readonly watchdogTimer: ReturnType<typeof setInterval>;
   /** Keeps the two video players in step (Phase 2). */
@@ -208,10 +210,14 @@ export class RoomConnection {
           if (from.peerId !== this.remote?.peerId || from.epoch !== this.remote.epoch) return;
           if ("reset" in data) {
             // The leader restarted its side of a stuck connection: match it.
+            this.gen = data.gen ?? this.gen + 1;
             this.set({ attempt: this.snapshot.attempt + 1 });
             this.startSession(this.remote);
             return;
           }
+          // A leftover from an abandoned attempt (sent just before the reset
+          // crossed over): feeding it to the new connection would tangle it.
+          if ((data.gen ?? 0) !== this.gen) return;
           this.session?.handleSignal(data);
         },
         onError: (error) => {
@@ -236,8 +242,10 @@ export class RoomConnection {
     if (same && this.session && this.snapshot.status !== "failed") return;
 
     // Otherwise the partner is new or reloaded their page; their old
-    // connection is gone, so start a clean one.
+    // connection is gone, so start a clean one. A fresh page starts counting
+    // attempts from 0, so we do too.
     this.resets = 0;
+    this.gen = 0;
     this.set({ attempt: 1 });
     this.startSession(peer);
   }
@@ -249,12 +257,15 @@ export class RoomConnection {
     this.linkSince = Date.now();
     this.set({ status: "linking", partnerLeft: false, rttMs: undefined, route: undefined, unstable: false });
 
+    const gen = this.gen;
     const session = new PeerSession({
       // Deterministic and opposite on the two sides: exactly one is polite.
       polite: this.self.peerId < peer.peerId,
       iceServers: getIceServers(this.iceFromServer),
       iceTransportPolicy: this.snapshot.relayOnly ? "relay" : "all",
-      sendSignal: (data) => this.signaling?.send(data),
+      // Captured once: a late message from this connection keeps its own
+      // attempt number even after a newer attempt has started.
+      sendSignal: (data) => this.signaling?.send({ ...data, gen }),
       onMessage: (msg) => this.onPeerMessage(msg),
       onTrack: (stream, receiver) => {
         this.sync.addRemoteStream(stream, receiver);
@@ -312,8 +323,9 @@ export class RoomConnection {
     if (leader && stuckFor > LINK_TIMEOUT_MS) {
       if (this.resets < MAX_RESETS) {
         this.resets++;
+        this.gen++;
         this.set({ attempt: this.snapshot.attempt + 1 });
-        this.signaling?.send({ reset: true });
+        this.signaling?.send({ reset: true, gen: this.gen });
         this.startSession(peer);
       } else if (status !== "failed") {
         this.set({ status: "failed" });

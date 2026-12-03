@@ -6,7 +6,7 @@ import { subtitleFileToUrl } from "../lib/subtitles";
 import type { ScreenShare } from "../lib/screen";
 import type { SyncEngine } from "../lib/sync";
 import { CamStrip } from "./CamStrip";
-import { CamIcon, FullscreenIcon, MicIcon, MonitorIcon, PeopleIcon, VolumeIcon } from "./icons";
+import { CamIcon, FullscreenIcon, MicIcon, MonitorIcon, PauseIcon, PeopleIcon, PlayIcon, VolumeIcon } from "./icons";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const VIDEO_ACCEPT = "video/*,.mkv,.mp4,.webm,.mov,.m4v";
@@ -176,6 +176,7 @@ export function Player({ engine, call, screen }: Props) {
   const [scrub, setScrub] = useState<number | null>(null);
   const [volume, setVolume] = useState(1);
   const [showCams, setShowCams] = useState(true);
+  const [dragging, setDragging] = useState(false);
   const [tipDismissed, setTipDismissed] = useState(readTipDismissed);
   // Callback refs (via useState) so effects re-run when the element mounts.
   const [stage, setStage] = useState<HTMLDivElement | null>(null);
@@ -288,6 +289,7 @@ export function Player({ engine, call, screen }: Props) {
   const pickFile = (f: File | undefined) => f && setFile(f);
   const onDrop = (e: DragEvent) => {
     e.preventDefault();
+    setDragging(false);
     pickFile(e.dataTransfer.files[0]);
   };
   const loadSubs = async (f: File | undefined) => {
@@ -318,7 +320,15 @@ export function Player({ engine, call, screen }: Props) {
     partnerLine = `Partner's file: ${sync.partner.name} (${formatTime(sync.partner.duration)})`;
   }
 
-  const stageClass = ["stage", fullscreen.active && "cinema", fullscreen.fake && "fake-fullscreen"].filter(Boolean).join(" ");
+  const stageClass = [
+    "stage",
+    fullscreen.active && "cinema",
+    fullscreen.fake && "fake-fullscreen",
+    // Nothing playing yet: the stage shows paper, so controls switch to ink.
+    !hasMovie && !screenShown && "empty",
+  ]
+    .filter(Boolean)
+    .join(" ");
 
   return (
     <section className="player">
@@ -351,7 +361,14 @@ export function Player({ engine, call, screen }: Props) {
         className={stageClass}
         data-testid="stage"
         data-idle={idle}
-        onDragOver={(e) => e.preventDefault()}
+        onDragOver={(e) => {
+          e.preventDefault();
+          if (!dragging) setDragging(true);
+        }}
+        onDragLeave={(e) => {
+          // Only when leaving the stage itself, not when moving between its children.
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+        }}
         onDrop={onDrop}
       >
         {src ? (
@@ -379,12 +396,12 @@ export function Player({ engine, call, screen }: Props) {
         ) : viewing ? (
           <video key="remote" ref={setRemoteVideo} data-testid="remote-video" playsInline autoPlay onClick={() => engine.toggle()} />
         ) : (
-          <div className="dropzone">
+          <div className={`dropzone ${dragging ? "dragging" : ""}`}>
             {sync.partner && sync.partnerConnected ? (
               <p className="dropzone-title">Connecting to your partner's movie…</p>
             ) : (
               <>
-                <p className="dropzone-title">Pick a movie to watch together</p>
+                <p className="dropzone-title">{dragging ? "Drop it!" : "Pick a movie to watch together"}</p>
                 <p className="hint">
                   Your partner sees it live, and either of you can pause, play or skip. It goes straight from your
                   computer to theirs, never through a server.
@@ -465,7 +482,7 @@ export function Player({ engine, call, screen }: Props) {
                 aria-label={view.paused ? "Play" : "Pause"}
                 onClick={() => (view.paused ? engine.play() : engine.pause())}
               >
-                {view.paused ? "▶" : "❚❚"}
+                {view.paused ? <PlayIcon /> : <PauseIcon />}
               </button>
               <span className="time">{formatTime(scrub ?? view.time)}</span>
               <input
@@ -618,6 +635,12 @@ export function Player({ engine, call, screen }: Props) {
         {sync.driftMs !== undefined && Math.abs(sync.driftMs) < 500 && (
           <span className="in-sync" data-testid="drift">
             In sync (±{Math.abs(sync.driftMs)} ms)
+          </span>
+        )}
+        {hasMovie && (
+          <span className="shortcuts">
+            <kbd>Space</kbd> play · <kbd>←</kbd>
+            <kbd>→</kbd> skip · <kbd>F</kbd> fullscreen · <kbd>M</kbd> mic
           </span>
         )}
         {src ? (

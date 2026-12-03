@@ -127,6 +127,14 @@ export class PeerSession {
     // Fires whenever the connection needs a new offer/answer exchange
     // (first data channel now; adding a camera or screen track later).
     pc.onnegotiationneeded = async () => {
+      // The *first* handshake is always opened by the impolite side; the
+      // polite side waits for that offer and answers it. Perfect negotiation
+      // can resolve two simultaneous offers, but on the side that backs down
+      // (rolls back its offer) Chrome may then gather no ICE candidates at
+      // all, leaving the connection stuck. Simultaneous starts happen on
+      // every automatic restart, so we simply avoid them. Later
+      // renegotiations (camera, screen share) may still come from either side.
+      if (this.opts.polite && !pc.remoteDescription) return;
       try {
         this.makingOffer = true;
         await pc.setLocalDescription(); // no argument = "create the right offer for me"

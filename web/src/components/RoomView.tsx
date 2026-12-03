@@ -4,6 +4,7 @@ import type { RoomConnection, RoomSnapshot } from "../lib/room";
 import type { RoomError } from "../lib/signaling";
 import { useRoom } from "../lib/useRoom";
 import { Player } from "./Player";
+import { HeartIcon } from "./icons";
 
 interface Props {
   room: RoomConnection;
@@ -66,6 +67,16 @@ export function RoomView({ room, onLeave }: Props) {
     if (inRoom && location.hash !== `#${s.code}`) history.replaceState(null, "", `#${s.code}`);
   }, [inRoom, s.code]);
 
+  // Phones (and some desktops) have a native share sheet: WhatsApp, Messages...
+  const canShare = typeof navigator.share === "function";
+  const shareLink = () => {
+    navigator
+      .share({ title: "Watch with me on Together", text: `Join my room: ${s.code}`, url: inviteLink })
+      .catch(() => {
+        /* the user closed the share sheet */
+      });
+  };
+
   const copyLink = async () => {
     try {
       await navigator.clipboard.writeText(inviteLink);
@@ -100,7 +111,7 @@ export function RoomView({ room, onLeave }: Props) {
       <span className="spacer" />
       {s.status === "connected" && (
         <button className="btn" onClick={() => room.sendNudge()}>
-          Send a heart ❤
+          <HeartIcon /> Send a heart
         </button>
       )}
       <button className="btn btn-ghost" onClick={onLeave}>
@@ -116,11 +127,24 @@ export function RoomView({ room, onLeave }: Props) {
       {inRoom && s.status !== "connected" && (
         <section className="invite-strip">
           <span>
-            Send this to your partner: <b className="invite-code">{s.code}</b>
+            Send this to your partner:{" "}
+            <b className="invite-code" aria-label={s.code}>
+              {/* Each letter animates in after the previous one, like handwriting. */}
+              {s.code.split("").map((ch, i) => (
+                <span key={`${s.code}-${i}`} style={{ "--i": i } as React.CSSProperties} aria-hidden>
+                  {ch}
+                </span>
+              ))}
+            </b>
           </span>
           <button className="btn" onClick={copyLink}>
             {copied ? "Link copied ✓" : "Copy invite link"}
           </button>
+          {canShare && (
+            <button className="btn btn-primary" onClick={shareLink}>
+              Share invite
+            </button>
+          )}
           {s.status === "failed" && <p className="hint" data-testid="failed-help">{failedHelp(s)}</p>}
         </section>
       )}
@@ -164,7 +188,7 @@ export function RoomView({ room, onLeave }: Props) {
       {/* `key` restarts the float-up animation for every heart received. */}
       {s.nudges > 0 && (
         <div key={s.nudges} className="nudge" data-testid="nudge" aria-live="polite">
-          ❤
+          <HeartIcon size={72} />
         </div>
       )}
     </main>

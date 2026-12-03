@@ -1,0 +1,11 @@
+{
+  // Hosts the built site (web/dist) on Cloudflare as a static-assets-only
+  // Worker: no server code runs, and requests for static files are free and
+  // unlimited. Deploy with `npm run deploy:web` from the repo root.
+  "name": "together",
+  "compatibility_date": "2025-09-01",
+  "observability": { "enabled": false }, // no request logging
+  "assets": {
+    "directory": "./dist"
+  }
+}

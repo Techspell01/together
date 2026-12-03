@@ -24,6 +24,13 @@ export type SignalData =
   | { candidate: RTCIceCandidateInit | null }
   | { reset: true };
 
+/**
+ * A signal as sent over the wire. `gen` is the connection attempt it belongs
+ * to: it goes up on every automatic restart, so messages from an abandoned
+ * attempt (still in flight) can be recognised and dropped.
+ */
+export type Signal = SignalData & { gen?: number };
+
 export type RoomError = "taken" | "not-found" | "full" | "bad-request" | "unreachable" | "busy";
 export type SignalingStatus = "connecting" | "open" | "reconnecting" | "closed";
 
@@ -35,7 +42,7 @@ export interface SignalingHandlers {
   onWelcome(peers: PeerRef[], iceServers: RTCIceServer[]): void;
   onPeerJoined(peer: PeerRef): void;
   onPeerLeft(peer: PeerRef): void;
-  onSignal(from: PeerRef, data: SignalData): void;
+  onSignal(from: PeerRef, data: Signal): void;
   /** Fatal: the client has stopped and will not retry. */
   onError(error: RoomError): void;
   onStatus(status: SignalingStatus): void;
@@ -49,7 +56,7 @@ export interface SignalingOptions {
 }
 
 export interface SignalingClient {
-  send(data: SignalData): void;
+  send(data: Signal): void;
   close(): void;
 }
 
@@ -59,7 +66,7 @@ type ServerMessage =
   | { type: "welcome"; peers: PeerRef[]; iceServers?: RTCIceServer[] }
   | { type: "peer-joined"; peer: PeerRef }
   | { type: "peer-left"; peer: PeerRef }
-  | { type: "signal"; from: PeerRef; data: SignalData }
+  | { type: "signal"; from: PeerRef; data: Signal }
   | { type: "error"; reason: RoomError };
 
 /** Proxies and mobile networks drop silent sockets, so send a tiny ping regularly. */
@@ -89,7 +96,7 @@ export class WebSocketSignaling implements SignalingClient {
     this.open();
   }
 
-  send(data: SignalData): void {
+  send(data: Signal): void {
     const msg = JSON.stringify({ type: "signal", data });
     if (this.welcomed && this.ws?.readyState === WebSocket.OPEN) this.ws.send(msg);
     else this.outbox.push(msg);

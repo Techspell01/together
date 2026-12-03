@@ -1,7 +1,10 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { closeTracked, track } from "./helpers";
+
+test.afterEach(closeTracked);
 
 async function person(browser: Browser, init?: () => void): Promise<Page> {
-  const page = await (await browser.newContext()).newPage();
+  const page = await (await track(browser.newContext())).newPage();
   if (init) await page.addInitScript(init);
   return page;
 }
