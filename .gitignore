@@ -10,3 +10,4 @@ playwright-report/
 *.log
 e2e/.fixtures/
 !.env.production
+marketing/.build/
