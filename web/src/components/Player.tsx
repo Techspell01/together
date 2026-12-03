@@ -3,9 +3,10 @@ import type { CallEngine } from "../lib/call";
 import { formatTime } from "../lib/format";
 import { useStore } from "../lib/store";
 import { subtitleFileToUrl } from "../lib/subtitles";
+import type { ScreenShare } from "../lib/screen";
 import type { SyncEngine } from "../lib/sync";
 import { CamStrip } from "./CamStrip";
-import { CamIcon, FullscreenIcon, MicIcon, PeopleIcon, VolumeIcon } from "./icons";
+import { CamIcon, FullscreenIcon, MicIcon, MonitorIcon, PeopleIcon, VolumeIcon } from "./icons";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const VIDEO_ACCEPT = "video/*,.mkv,.mp4,.webm,.mov,.m4v";
@@ -15,6 +16,48 @@ const TIP_KEY = "together:headphones-tip";
 interface Props {
   engine: SyncEngine;
   call: CallEngine;
+  screen: ScreenShare;
+}
+
+const SURFACE_NAME = { browser: "a browser tab", window: "a window", monitor: "your whole screen" } as const;
+
+/** Plain-language limits of screen sharing, shown before and during a share. */
+function ScreenNotes() {
+  return (
+    <ul className="screen-notes">
+      <li>
+        For sound, pick a <b>Chrome/Edge tab</b> and tick <b>"Share tab audio"</b>. Whole-screen audio works only in
+        Chrome/Edge on Windows; on a Mac only tab audio can be shared.
+      </li>
+      <li>Netflix, Prime Video, Disney+ and similar sites usually show black when shared. That's their copy protection.</li>
+    </ul>
+  );
+}
+
+/** A <video> showing a live MediaStream (partner's screen, or our own preview). */
+function StreamVideo({ stream, muted, volume, testId }: { stream: MediaStream; muted?: boolean; volume: number; testId: string }) {
+  const [el, setEl] = useState<HTMLVideoElement | null>(null);
+  const [blocked, setBlocked] = useState(false);
+  useEffect(() => {
+    if (!el) return;
+    el.srcObject = stream;
+    el.play()
+      .then(() => setBlocked(false))
+      .catch((err: DOMException) => err.name === "NotAllowedError" && setBlocked(true));
+  }, [el, stream]);
+  useEffect(() => {
+    if (el) el.volume = volume;
+  }, [el, volume]);
+  return (
+    <>
+      <video ref={setEl} data-testid={testId} autoPlay playsInline muted={muted} />
+      {blocked && (
+        <button className="gesture" onClick={() => void el?.play().then(() => setBlocked(false))}>
+          ▶ Click to watch
+        </button>
+      )}
+    </>
+  );
 }
 
 /** Mirror the bits of <video> state the controls display. */
@@ -121,9 +164,10 @@ function readTipDismissed(): boolean {
   }
 }
 
-export function Player({ engine, call }: Props) {
+export function Player({ engine, call, screen }: Props) {
   const sync = useStore(engine);
   const av = useStore(call);
+  const sc = useStore(screen);
   const [file, setFile] = useState<File | null>(null);
   const [src, setSrc] = useState<string>();
   const [subs, setSubs] = useState<string>();
@@ -146,7 +190,9 @@ export function Player({ engine, call }: Props) {
 
   /** Watching the partner's live stream instead of our own file. */
   const viewing = !src && sync.partnerMovie !== undefined;
-  const hasMovie = Boolean(src) || viewing;
+  /** A screen share (theirs, or ours) covers the movie while it's on. */
+  const screenShown = sc.partnerScreen !== undefined || sc.sharing !== undefined;
+  const hasMovie = (Boolean(src) || viewing) && !screenShown;
   useTicker(viewing && sync.mirror?.s.paused === false);
 
   // What the controls show: our own <video>, or (viewing) the host's reported state.
@@ -155,7 +201,7 @@ export function Player({ engine, call }: Props) {
     : m;
 
   // Hide controls and cursor while the movie plays and nobody touches anything.
-  const idle = useIdle(stage, hasMovie && !view.paused, IDLE_MS);
+  const idle = useIdle(stage, (hasMovie && !view.paused) || sc.partnerScreen !== undefined, IDLE_MS);
   const stripVisible = showCams && (av.local !== undefined || sync.partnerConnected);
 
   // A blob: URL lets the <video> read the file straight from disk. Nothing is uploaded.
@@ -249,6 +295,11 @@ export function Player({ engine, call }: Props) {
     setSubs(await subtitleFileToUrl(f));
     setSubsOn(true);
   };
+  const startShare = () => {
+    // Sharing takes over the stage, so don't leave the movie running underneath.
+    if (src && video && !video.paused) engine.pause();
+    void screen.start();
+  };
   const dismissTip = () => {
     setTipDismissed(true);
     try {
@@ -259,7 +310,9 @@ export function Player({ engine, call }: Props) {
   };
 
   let partnerLine: string | null = null;
-  if (viewing) partnerLine = `Watching "${sync.partner?.name ?? "your partner's movie"}" live from your partner.`;
+  if (sc.partnerScreen) partnerLine = "Your partner is sharing their screen.";
+  else if (sc.sharing) partnerLine = `You're sharing ${sc.surface ? SURFACE_NAME[sc.surface] : "your screen"}.`;
+  else if (viewing) partnerLine = `Watching "${sync.partner?.name ?? "your partner's movie"}" live from your partner.`;
   else if (sync.streamingOut) partnerLine = "Your partner is watching your movie live.";
   else if (sync.partnerConnected && sync.partner) {
     partnerLine = `Partner's file: ${sync.partner.name} (${formatTime(sync.partner.duration)})`;
@@ -340,12 +393,37 @@ export function Player({ engine, call }: Props) {
                   Choose video file
                 </button>
                 <p className="hint">or drop it here</p>
+                {sc.supported && (
+                  <div className="share-alt">
+                    <p className="hint">
+                      Watching on YouTube or another site?{" "}
+                      <button className="link" onClick={startShare}>
+                        Share a browser tab instead
+                      </button>
+                    </p>
+                    <ScreenNotes />
+                  </div>
+                )}
               </>
             )}
           </div>
         )}
 
-        {(sync.needsGesture || (viewing && remoteBlocked)) && (
+        {sc.partnerScreen ? (
+          <div className="screen-layer">
+            <StreamVideo stream={sc.partnerScreen} volume={volume} testId="screen-video" />
+          </div>
+        ) : (
+          sc.sharing && (
+            <div className="screen-layer">
+              {/* Muted: the shared tab is already playing its sound on this computer. */}
+              <StreamVideo stream={sc.sharing} muted volume={0} testId="screen-preview" />
+              <p className="screen-caption">Your partner sees this live</p>
+            </div>
+          )
+        )}
+
+        {!screenShown && (sync.needsGesture || (viewing && remoteBlocked)) && (
           <button
             className="gesture"
             onClick={() => {
@@ -365,6 +443,21 @@ export function Player({ engine, call }: Props) {
         {stripVisible && <CamStrip call={call} partnerPresent={sync.partnerConnected} />}
 
         <div className="controls">
+          {sc.partnerScreen && (
+            <label className="movie-volume" title="Volume">
+              <VolumeIcon />
+              <input
+                className="volume"
+                type="range"
+                aria-label="Movie volume"
+                min={0}
+                max={1}
+                step={0.05}
+                value={volume}
+                onChange={(e) => setVolume(Number(e.target.value))}
+              />
+            </label>
+          )}
           {hasMovie && (
             <>
               <button
@@ -428,6 +521,17 @@ export function Player({ engine, call }: Props) {
             </>
           )}
           <span className="controls-spacer" />
+          {sc.supported && (
+            <button
+              className={`ctl ${sc.sharing ? "ctl-live" : ""}`}
+              aria-label={sc.sharing ? "Stop sharing" : "Share screen"}
+              title={sc.sharing ? "Stop sharing" : "Share a tab, window or screen"}
+              onClick={() => (sc.sharing ? screen.stop() : startShare())}
+              disabled={sc.starting}
+            >
+              <MonitorIcon off={Boolean(sc.sharing)} />
+            </button>
+          )}
           <button
             className={`ctl ${av.local && !av.micOn ? "ctl-off" : ""}`}
             aria-label={av.local ? (av.micOn ? "Mute mic" : "Unmute mic") : "Turn on mic"}
@@ -473,6 +577,23 @@ export function Player({ engine, call }: Props) {
         </p>
       )}
       {av.partial && <p className="banner banner-warn">{av.partial}</p>}
+      {sc.error && (
+        <p className="banner banner-bad">
+          {sc.error}{" "}
+          <button className="btn btn-ghost btn-sm" onClick={() => screen.dismissError()}>
+            OK
+          </button>
+        </p>
+      )}
+      {sc.sharing && sc.noAudio && (
+        <div className="banner banner-warn" data-testid="no-audio">
+          <p>
+            <b>Your partner can see but not hear what you're sharing.</b> Stop and share again, choosing a Chrome/Edge
+            tab with "Share tab audio" ticked.
+          </p>
+          <ScreenNotes />
+        </div>
+      )}
       {av.local && av.micOn && !tipDismissed && (
         <p className="banner banner-tip" data-testid="headphones-tip">
           🎧 Use headphones: otherwise your mic picks up the movie and your partner hears it twice.{" "}
@@ -483,7 +604,12 @@ export function Player({ engine, call }: Props) {
       )}
 
       <div className="player-meta">
-        {sync.streamingOut && (
+        {sc.sharing && (
+          <span className="live-badge" data-testid="sharing">
+            ● Sharing screen
+          </span>
+        )}
+        {sync.streamingOut && !sc.sharing && (
           <span className="live-badge" data-testid="streaming">
             ● Live to partner
           </span>

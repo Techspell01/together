@@ -48,7 +48,9 @@ export type PeerMessage =
   | { t: "cmd"; action: CommandAction; value?: number }
   // Webcam/mic state, so the partner can show "camera off" instead of a black
   // tile. `id` = the MediaStream id of our webcam tracks.
-  | { t: "av"; id: string; cam: boolean; mic: boolean };
+  | { t: "av"; id: string; cam: boolean; mic: boolean }
+  // Screen share started/stopped. `id` = the MediaStream id of the share's tracks.
+  | { t: "screen"; on: boolean; id: string };
 
 export function compareVersions(a: Version, b: Version): number {
   if (a.seq !== b.seq) return a.seq - b.seq;
@@ -90,6 +92,8 @@ export function parsePeerMessage(raw: unknown): PeerMessage | null {
       return typeof msg.id === "string" && typeof msg.cam === "boolean" && typeof msg.mic === "boolean"
         ? { t: "av", id: msg.id, cam: msg.cam, mic: msg.mic }
         : null;
+    case "screen":
+      return typeof msg.on === "boolean" && typeof msg.id === "string" ? { t: "screen", on: msg.on, id: msg.id } : null;
     case "hb":
       return isVersion(msg.v) && isState(msg.s) ? { t: "hb", v: msg.v, s: msg.s } : null;
     case "file":

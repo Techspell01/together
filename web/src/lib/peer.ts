@@ -54,6 +54,13 @@ export const MOVIE_PROFILE: SendProfile = {
   videoHint: "motion",
   audioHint: "music",
 };
+/** Screen share: usually a video playing in a tab, so treat it like the movie. */
+export const SCREEN_PROFILE: SendProfile = {
+  videoBitrate: 6_000_000,
+  audioBitrate: MOVIE_AUDIO_BITRATE,
+  videoHint: "motion",
+  audioHint: "music",
+};
 export const CAM_PROFILE: SendProfile = {
   videoBitrate: 900_000, // a face tile doesn't need more
   audioBitrate: 64_000,

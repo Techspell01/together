@@ -57,6 +57,14 @@ export const FullscreenIcon = ({ exit = false }: { exit?: boolean }) => (
   </Svg>
 );
 
+export const MonitorIcon = ({ off = false }: { off?: boolean }) => (
+  <Svg>
+    <rect x="2" y="3" width="20" height="14" rx="2" />
+    <path d="M8 21h8M12 17v4" />
+    {off && <Slash />}
+  </Svg>
+);
+
 export const VolumeIcon = () => (
   <Svg>
     <path d="M4 9h4l5-4v14l-5-4H4z" />

@@ -4,10 +4,11 @@ A free, peer-to-peer watch-together app for couples. Two people join with a
 6-character room code, then watch in sync, see each other on webcam and talk.
 No accounts, no uploads, nothing stored.
 
-> **Status: Phase 3 of 6.** Webcams, mics and fullscreen cinema mode are in. Rooms, the peer-to-peer connection and watching
+> **Status: Phase 4 of 6.** Webcams, mics, fullscreen cinema mode and screen
+> sharing are in. Rooms, the peer-to-peer connection and watching
 > together work: one person picks a movie and the partner watches it live
 > (both can control it), or both load the same file for full-quality sync.
-> Screen share, TURN fallback and deployment come next.
+> TURN fallback, polish and deployment come next.
 > Webcams, cinema mode, screen share and deployment come next.
 
 ## How it works
@@ -41,6 +42,7 @@ No accounts, no uploads, nothing stored.
 | `web/src/lib/room.ts` | Room state machine; React-free, rendered via `useRoom` |
 | `web/src/lib/sync.ts` | Playback sync engine: versions, leader heartbeat, drift correction |
 | `web/src/lib/subtitles.ts` | `.srt` to WebVTT conversion (plus Windows-1252 fallback) |
+| `web/src/lib/screen.ts` | Screen share: `getDisplayMedia`, stop handling, partner's share |
 | `web/src/lib/call.ts` | Webcam + mic: permissions, mute/camera-off, partner state |
 | `web/src/components/Player.tsx` | Player: controls, cinema mode (fullscreen + auto-hide) |
 | `web/src/components/CamStrip.tsx` | The see-through webcam strip |
@@ -83,6 +85,15 @@ switches to this mode.
   trading a little delay (harmless for a movie) for fewer freezes. A live
   quality line shows resolution, fps, bitrate and what limits them (CPU or
   network).
+
+### Screen share
+For anything that isn't a file on your computer (YouTube, a sports stream,
+another site's player): share a browser tab, a window or the whole screen
+with `getDisplayMedia()`. It goes through its own "screen" slot, so it never
+gets mixed up with the movie or webcam. While a share is on, it covers the
+movie on both sides (a playing movie is paused first). The browser's own
+"Stop sharing" bar ends it cleanly. The picker opens on the Tab list, the
+most reliable choice for sound.
 
 **Shortcuts:** Space/K play-pause · ←/→ 5s · J/L 10s · F fullscreen · M mic
 
@@ -145,6 +156,17 @@ npx playwright test --ui               # step through tests interactively
 - **Streaming needs Chrome or Edge on the host's side** (`captureStream`). The
   viewer can use any browser. In stream mode subtitles show only for the host,
   because they're drawn over the video rather than captured into it.
+- **Screen-share audio:** a Chrome/Edge *tab* can always share its sound.
+  Whole-screen ("system") audio works only in Chrome/Edge on Windows (and
+  ChromeOS); macOS can share tab audio only; Firefox and Safari share no audio.
+  The app warns when a share has no sound.
+- **DRM sites** (Netflix, Prime Video, Disney+, ...) usually appear black when
+  shared. That's their copy protection; this app can't and won't bypass it.
+- **Screen sharing needs a desktop browser**; phones can watch a share but
+  not start one.
+- **Rare stuck connection:** once in many automated runs, two browsers stayed
+  on "linking". It's not reproducible; Phase 5 adds a watchdog that restarts a
+  stuck handshake.
 - **Use headphones.** Echo cancellation removes your partner's voice from
   your mic, but not the movie playing from your speakers, so without
   headphones they hear the movie twice. The app shows a tip.

@@ -13,7 +13,8 @@
  */
 import { randomId, rememberRoom, tabPeerId } from "./ids";
 import { getIceServers } from "./iceServers";
-import { CAM_PROFILE, MOVIE_PROFILE, PeerSession, type RouteKind, type VideoStats } from "./peer";
+import { CAM_PROFILE, MOVIE_PROFILE, PeerSession, SCREEN_PROFILE, type RouteKind, type VideoStats } from "./peer";
+import { ScreenShare } from "./screen";
 import { CallEngine } from "./call";
 import type { PeerMessage } from "./protocol";
 import { generateRoomCode } from "./roomCode";
@@ -70,6 +71,9 @@ export class RoomConnection {
    */
   private readonly movieContainer = new MediaStream();
   private readonly camContainer = new MediaStream();
+  private readonly screenContainer = new MediaStream();
+  /** Screen sharing, both directions (Phase 4). */
+  readonly screen: ScreenShare;
   /** Our webcam/mic and the partner's (Phase 3). */
   readonly call: CallEngine;
 
@@ -102,6 +106,11 @@ export class RoomConnection {
       camStreamId: this.camContainer.id,
       setOutgoingCam: (stream) => this.session?.setOutgoing("cam", stream, this.camContainer, CAM_PROFILE),
     });
+    this.screen = new ScreenShare({
+      send: (msg) => this.session?.send(msg) ?? false,
+      streamId: this.screenContainer.id,
+      setOutgoing: (stream) => this.session?.setOutgoing("screen", stream, this.screenContainer, SCREEN_PROFILE),
+    });
     this.connectSignaling();
   }
 
@@ -122,6 +131,7 @@ export class RoomConnection {
     this.endSession();
     this.sync.destroy();
     this.call.destroy();
+    this.screen.destroy();
     this.signaling?.close();
     this.signaling = null;
     rememberRoom(null);
@@ -194,12 +204,14 @@ export class RoomConnection {
       onTrack: (stream, receiver) => {
         this.sync.addRemoteStream(stream, receiver);
         this.call.addRemoteStream(stream);
+        this.screen.addRemoteStream(stream, receiver);
       },
       onChannelOpen: () => {
         this.set({ status: "connected" });
         this.startTimers();
         this.sync.onPeerConnected();
         this.call.onPeerConnected();
+        this.screen.onPeerConnected();
       },
       onChannelClose: () => {
         if (this.session !== session) return;
@@ -229,6 +241,7 @@ export class RoomConnection {
     this.rttSmoothMs = undefined;
     this.sync.onPeerDisconnected();
     this.call.onPeerDisconnected();
+    this.screen.onPeerDisconnected();
     if (this.snapshot.movieStats) this.set({ movieStats: undefined });
   }
 
@@ -279,6 +292,9 @@ export class RoomConnection {
         break;
       case "av":
         this.call.handle(msg);
+        break;
+      case "screen":
+        this.screen.handle(msg);
         break;
       default:
         this.sync.handle(msg); // playback sync messages

@@ -115,7 +115,7 @@ export function RoomView({ room, onLeave }: Props) {
       )}
 
       {inRoom ? (
-        <Player engine={room.sync} call={room.call} />
+        <Player engine={room.sync} call={room.call} screen={room.screen} />
       ) : (
         s.status === "error" && (
           <section className="card room-card">
