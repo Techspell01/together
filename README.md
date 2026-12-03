@@ -4,12 +4,12 @@ A free, peer-to-peer watch-together app for couples. Two people join with a
 6-character room code, then watch in sync, see each other on webcam and talk.
 No accounts, no uploads, nothing stored.
 
-> **Status: Phase 5 of 6.** Everything works locally, including the TURN
-> fallback, automatic recovery and installing it as an app. Rooms, the peer-to-peer connection and watching
-> together work: one person picks a movie and the partner watches it live
-> (both can control it), or both load the same file for full-quality sync.
-> Free deployment comes next.
-> Webcams, cinema mode, screen share and deployment come next.
+**Live:** https://together.together-signal.workers.dev
+
+All six phases are done. One person picks a movie and the partner watches it
+live (both can control it), or both load the same file for full-quality sync;
+webcams and voice, fullscreen cinema mode, screen share, TURN fallback,
+automatic recovery, and it installs as an app. It runs entirely on free tiers.
 
 ## How it works
 
@@ -160,6 +160,24 @@ on both sides). That forces all traffic through TURN; the footer then shows
   code-guessing; rooms hold at most 2 people, enforced server-side.
 - Room codes: ~887 million combinations, random from `crypto.getRandomValues`.
 
+### Look and feel
+A black-and-white, hand-drawn "doodle" theme: ink on dotted paper, wobbly
+borders (uneven `border-radius`), hard offset shadows, and an original
+hand-drawn icon set roughened by a small SVG displacement filter (`#wobble` in
+`index.html`). Since there's no colour, states are shown by shape and words:
+a filled dot means connected, a dashed spinning ring means waiting, a cross
+means failed.
+
+Animations use only `transform`, `opacity` and SVG stroke offsets (cheap for
+the browser, so they stay smooth during a stream) and switch off when the
+system asks for reduced motion: doodles draw themselves, cards pop in, the
+room code is "written" letter by letter, toasts land like sticky notes.
+
+Fonts are self-hosted (no third-party requests; they work offline):
+[Patrick Hand](https://fonts.google.com/specimen/Patrick+Hand) (SIL Open Font
+License) and [Permanent Marker](https://fonts.google.com/specimen/Permanent+Marker)
+(Apache 2.0).
+
 ### Why these choices
 - **Cloudflare Worker for signaling** instead of the public PeerJS server: it's
   free with no card, enforces the 2-person cap server-side, and isn't a shared
@@ -189,9 +207,10 @@ npm test                               # unit tests (sync maths, subtitles, TURN
 npm run test:e2e                       # headless: Chromium + your installed Edge
 SLOWMO=300 npx playwright test --headed   # watch it happen (PowerShell: $env:SLOWMO=300 first)
 npx playwright test --ui               # step through tests interactively
+npm run tour                           # two visible windows walk through the whole app (needs npm run dev)
 ```
 
-## Known limitations (so far)
+## Known limitations
 - **Without TURN configured**, very strict networks can't connect at all; the
   app says so and suggests another network.
 - **Firefox isn't in the automated tests.** Playwright's patched Firefox build
@@ -222,5 +241,51 @@ npx playwright test --ui               # step through tests interactively
 - `npm audit` flags `ws` inside miniflare, wrangler's local simulator. It's
   dev-only and never deployed.
 
-## Free deployment
-Coming in Phase 6 (Cloudflare Pages + Workers free tier, no credit card).
+## Free deployment (Cloudflare, no credit card)
+
+Everything runs on Cloudflare's free plan: the signaling Worker + Durable
+Object, and the website as a static-assets Worker.
+
+### First time
+1. **Account & login.** Create a free Cloudflare account, then:
+   `npx wrangler login` (opens the browser once).
+2. **Deploy signaling:** `npm run deploy:signal`. Wrangler prints its URL,
+   e.g. `https://together-signal.<your-subdomain>.workers.dev`.
+3. **Point the website at it:** put that URL in `web/.env.production` as
+   `VITE_SIGNAL_URL=wss://together-signal.<your-subdomain>.workers.dev`
+   (note `wss://`).
+4. **Deploy the website:** `npm run deploy:web`. It prints the site URL, e.g.
+   `https://together.<your-subdomain>.workers.dev`.
+5. **Lock signaling to your site:**
+   `cd worker && npx wrangler secret put ALLOWED_ORIGINS` and enter the site URL.
+6. **(Optional) TURN relay:** see the TURN section above; set the values with
+   `npx wrangler secret put TURN_KEY_ID` etc. in `worker/`. Then check it with
+   `?relay=1` (the footer should say "Relayed via TURN").
+7. **Smoke-test the live site** (wait ~30s after a deploy for it to reach
+   every Cloudflare location):
+   `PROD_URL=https://together.<your-subdomain>.workers.dev npx playwright test production --project=chromium`
+
+### Later updates
+`npm run deploy:web` for website changes, `npm run deploy:signal` for Worker
+changes. Secrets stay set.
+
+### Free-tier limits (checked December 2026)
+| Piece | Free allowance | What that means here |
+| --- | --- | --- |
+| Website (static assets) | Requests are free and unlimited; 20,000 files, 25 MiB per file | The site is ~15 files |
+| Signaling Worker | 100,000 requests/day | One request per room join |
+| Durable Objects | 100,000 requests/day, 13,000 GB-s/day, 5 GB SQLite storage; incoming WebSocket messages count 20:1 | A 2-hour movie night is roughly 30 counted requests |
+| TURN (optional) | Cloudflare: first 1,000 GB/month free, then $0.05/GB (see the caveats above), or another provider's free tier | Only used when a direct connection is impossible |
+
+If a daily limit is ever hit, new operations fail until 00:00 UTC; there's no
+surprise bill on the free plan.
+
+### Other free static hosts
+The website is plain static files (`npm run build` → `web/dist`), and the room
+code lives in the URL hash, so any static host works: GitHub Pages, Netlify,
+Vercel. Set `VITE_SIGNAL_URL` before building and add the new site to
+`ALLOWED_ORIGINS`. Serve it from the **root of a domain** (e.g.
+`user.github.io` or a custom domain): `index.html` and `styles.css` link to
+`/fonts/...` and `/icon.svg` with root paths. For a sub-path such as a GitHub
+Pages project site (`user.github.io/together/`), set Vite's `base` option and
+change those links to relative ones.
