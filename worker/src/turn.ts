@@ -42,22 +42,31 @@ export function withoutPort53(servers: IceServer[]): IceServer[] {
     .filter((s) => s.urls.length > 0);
 }
 
+/**
+ * Secrets pasted or piped into `wrangler secret put` can pick up an invisible
+ * trailing newline (PowerShell adds one), which makes a TURN server reject the
+ * login with "401 Unauthorized". Real values never start or end with spaces.
+ */
+const clean = (v: string | undefined) => v?.trim() || undefined;
+
 export function staticIceServers(env: TurnEnv): IceServer[] {
-  if (!env.TURN_URLS || !env.TURN_USERNAME || !env.TURN_CREDENTIAL) return [];
-  const urls = env.TURN_URLS.split(",").map((u) => u.trim()).filter(Boolean);
-  return urls.length ? [{ urls, username: env.TURN_USERNAME, credential: env.TURN_CREDENTIAL }] : [];
+  const [urlList, username, credential] = [clean(env.TURN_URLS), clean(env.TURN_USERNAME), clean(env.TURN_CREDENTIAL)];
+  if (!urlList || !username || !credential) return [];
+  const urls = urlList.split(",").map((u) => u.trim()).filter(Boolean);
+  return urls.length ? [{ urls, username, credential }] : [];
 }
 
 export async function cloudflareIceServers(
   env: TurnEnv,
   fetchFn: typeof fetch = fetch,
 ): Promise<IceServer[]> {
-  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return [];
+  const [keyId, token] = [clean(env.TURN_KEY_ID), clean(env.TURN_KEY_API_TOKEN)];
+  if (!keyId || !token) return [];
   const res = await fetchFn(
-    `https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials/generate-ice-servers`,
+    `https://rtc.live.cloudflare.com/v1/turn/keys/${keyId}/credentials/generate-ice-servers`,
     {
       method: "POST",
-      headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ ttl: TTL_SECONDS }),
     },
   );

@@ -38,6 +38,13 @@ describe("TURN config", () => {
     expect(staticIceServers({ TURN_URLS: "turn:x:3478" })).toEqual([]); // incomplete = off
   });
 
+  it("ignores invisible whitespace that sneaks into pasted/piped secrets", () => {
+    const crlf = String.fromCharCode(13, 10); // what PowerShell appends when piping into a program
+    expect(
+      staticIceServers({ TURN_URLS: `turn:x:3478${crlf}`, TURN_USERNAME: ` u${crlf}`, TURN_CREDENTIAL: `p=${crlf}` }),
+    ).toEqual([{ urls: ["turn:x:3478"], username: "u", credential: "p=" }]);
+  });
+
   it("mints Cloudflare credentials with the key secret, never exposing it", async () => {
     let call: { url: string; init?: RequestInit } | undefined;
     const fakeFetch = (async (url: string, init?: RequestInit) => {

@@ -164,6 +164,14 @@ export class PeerSession {
       opts.sendSignal({ candidate: candidate ? candidate.toJSON() : null });
     };
 
+    // A relay or STUN server refusing us (e.g. 401 = wrong TURN password) is
+    // otherwise silent: record it for the Connection details panel. Code 701
+    // ("host lookup / unreachable") is routine noise, so it's skipped.
+    pc.onicecandidateerror = (e) => {
+      const ev = e as RTCPeerConnectionIceErrorEvent;
+      if (ev.errorCode !== 701) this.noteError(`ICE server ${ev.url}: ${ev.errorCode} ${ev.errorText}`);
+    };
+
     pc.oniceconnectionstatechange = () => {
       // An ICE restart gathers fresh candidates and often recovers a path
       // that broke when, say, someone's Wi-Fi switched networks.

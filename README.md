@@ -132,7 +132,19 @@ welcome message, so they're never in the app's code or this repo. See
 | --- | --- | --- |
 | Set | `TURN_KEY_ID`, `TURN_KEY_API_TOKEN` | `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` |
 | Credentials | short-lived (24h), minted per room | fixed |
-| Free tier | first 1,000 GB/month free (shared with Cloudflare's SFU), then $0.05/GB. The docs disagree on whether TURN used *alone* gets that allowance, and don't say whether a card is needed. Check before relying on it. | depends on provider (e.g. Metered's Open Relay, ExpressTURN, or self-hosted coturn); check their current free limits |
+| Free tier | first 1,000 GB/month free, then $0.05/GB, **but activating it requires a payment method** (checked Dec 2026) | e.g. **ExpressTURN**: 1,000 GB/month free, no card, port 3478 UDP/TCP (what the live app uses); Metered: 500 MB/month, no card |
+
+How much relay data a movie night uses: streaming a 2-hour film through the
+relay is roughly 2–3 GB; if both people play their own copy ("I have this
+file too"), only webcams and controls cross the relay, roughly 0.5–1 GB.
+
+Setting fixed credentials (run in `worker/`; values are trimmed, so a stray
+newline from pasting can't break the login):
+```
+npx wrangler secret put TURN_URLS        # turn:host:3478?transport=udp,turn:host:3478?transport=tcp
+npx wrangler secret put TURN_USERNAME
+npx wrangler secret put TURN_CREDENTIAL
+```
 
 To test the relay: open the app with `?relay=1` (e.g. `https://site/?relay=1#CODE`
 on both sides). That forces all traffic through TURN; the footer then shows
@@ -275,7 +287,7 @@ changes. Secrets stay set.
 | Website (static assets) | Requests are free and unlimited; 20,000 files, 25 MiB per file | The site is ~15 files |
 | Signaling Worker | 100,000 requests/day | One request per room join |
 | Durable Objects | 100,000 requests/day, 13,000 GB-s/day, 5 GB SQLite storage; incoming WebSocket messages count 20:1 | A 2-hour movie night is roughly 30 counted requests |
-| TURN (optional) | Cloudflare: first 1,000 GB/month free, then $0.05/GB (see the caveats above), or another provider's free tier | Only used when a direct connection is impossible |
+| TURN relay | ExpressTURN free: 1,000 GB/month, no card (Cloudflare's needs a payment method) | Only used when a direct connection is impossible |
 
 If a daily limit is ever hit, new operations fail until 00:00 UTC; there's no
 surprise bill on the free plan.

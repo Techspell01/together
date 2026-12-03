@@ -55,3 +55,37 @@ test("live site: installable and served over HTTPS", async ({ request }) => {
   expect(manifest.name).toBe("Together");
   expect((await request.get(`${PROD}/sw.js`)).ok()).toBe(true);
 });
+
+test("live site: works through the TURN relay when a direct path is impossible", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const a = await person(browser);
+  const b = await person(browser);
+  // ?relay=1 forbids direct connections: everything must go through TURN,
+  // exactly like two people on networks that block peer-to-peer.
+  await a.goto(`${PROD}/?relay=1`);
+  await a.getByRole("button", { name: "Create a room" }).click();
+  await expect(a.getByTestId("room-status")).toHaveAttribute("data-status", "waiting");
+  const code = (await a.getByTestId("room-code").getAttribute("data-code"))!;
+  await b.goto(`${PROD}/?relay=1#${code}`);
+  await b.getByRole("button", { name: "Join" }).click();
+
+  for (const p of [a, b]) {
+    await expect(p.getByTestId("room-status")).toHaveAttribute("data-status", "connected", { timeout: 30_000 });
+    await expect(p.getByTestId("route")).toContainText("Relayed via TURN", { timeout: 15_000 });
+  }
+
+  // Movie streams through the relay, and B can control it.
+  await a.getByTestId("file-input").setInputFiles(MOVIE_60);
+  await expect(b.getByTestId("remote-video")).toBeVisible();
+  await b.getByRole("button", { name: "Play" }).click();
+  await expect(a.getByRole("status")).toContainText("Partner pressed play");
+  await expect
+    .poll(() => b.evaluate(() => document.querySelector<HTMLVideoElement>("[data-testid=remote-video]")?.videoWidth ?? 0), {
+      timeout: 30_000,
+    })
+    .toBeGreaterThan(0);
+
+  // Webcams through the relay.
+  await a.getByTestId("self-tile").getByRole("button", { name: "Turn on camera & mic" }).click();
+  await expect(b.getByTestId("partner-tile")).toHaveAttribute("data-cam", "on");
+});
