@@ -150,13 +150,13 @@ To test the relay: open the app with `?relay=1` (e.g. `https://site/?relay=1#COD
 on both sides). That forces all traffic through TURN; the footer then shows
 "Relayed via TURN".
 
-### Spending relay data carefully (so it stays free)
+### Relay data (and keeping it free)
 - Relay data is only used when a direct connection is impossible.
-- The movie and screen share are **never** reduced on a relay: the viewer gets
-  the same quality as the sharer (up to 8 Mbps, about 4–5 GB for a 2-hour movie
-  through a relay). Only the webcam tiles use a lower ceiling while relayed
-  (0.3 vs 0.9 Mbps, via `setParameters()`, no interruption). The app suggests
-  "I have this file too", which keeps the movie off the relay entirely.
+- Nothing is reduced on a relay: the viewer gets the movie at the same quality
+  as the sharer (up to 8 Mbps) and webcams stay HD (720p, up to 1.5 Mbps). A
+  2-hour relayed night with movie streaming and both webcams is roughly
+  6–7 GB, about 150 nights on a free 1,000 GB plan. "I have this file too"
+  keeps the movie off the relay entirely (only webcams, ~2–3 GB).
 - **Use your own relay:** anyone can paste their own free TURN account (e.g.
   ExpressTURN, 1,000 GB/month, no card) in "Use your own relay"; it's tested
   live, stored only in that browser, and replaces the shared relay for them,

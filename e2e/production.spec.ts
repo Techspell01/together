@@ -95,11 +95,9 @@ test("live site: works through the TURN relay when a direct path is impossible",
   await a.getByTestId("self-tile").getByRole("button", { name: "Turn on camera & mic" }).click();
   await expect(b.getByTestId("partner-tile")).toHaveAttribute("data-cam", "on");
 
-  // On a relay, only the webcam tile is trimmed; the movie keeps full quality
-  // so the viewer sees it as clearly as the sharer.
+  // Nothing is trimmed on a relay: movie and webcam keep their full ceilings.
   await a.getByText("Connection details").click();
-  await expect(a.getByTestId("diagnostics")).toContainText('"relayBitrateCaps":true', { timeout: 15_000 });
-  await expect(a.getByTestId("diagnostics")).toContainText('"movie:video":8000000');
-  await expect(a.getByTestId("diagnostics")).toContainText('"cam:video":300000');
+  await expect(a.getByTestId("diagnostics")).toContainText('"movie:video":8000000', { timeout: 15_000 });
+  await expect(a.getByTestId("diagnostics")).toContainText('"cam:video":1500000');
   await expect(b.getByTestId("relay-tip")).toContainText("full quality");
 });

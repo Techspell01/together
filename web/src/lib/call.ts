@@ -38,11 +38,12 @@ export interface CallEngineOptions {
 /**
  * Voice processing: echoCancellation removes the partner's voice coming back
  * through our speakers; noiseSuppression removes fans, traffic and typing;
- * autoGainControl evens out loud and quiet speakers. Small video: it's a tile.
+ * autoGainControl evens out loud and quiet speakers. Video: HD (720p), so
+ * faces stay sharp even when the webcam strip is shown in fullscreen.
  */
 const CONSTRAINTS = {
   audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
-  video: { width: { ideal: 640 }, height: { ideal: 360 }, frameRate: { ideal: 24, max: 30 }, facingMode: "user" },
+  video: { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30, max: 30 }, facingMode: "user" },
 } satisfies MediaStreamConstraints;
 
 export class CallEngine extends Store<CallSnapshot> {

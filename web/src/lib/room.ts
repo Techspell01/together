@@ -421,8 +421,6 @@ export class RoomConnection {
     const route = async () => {
       const r = await this.session?.getRoute();
       if (!r) return;
-      // Through a relay, send less: relay data is the scarce resource.
-      this.session?.setRelayed(r === "relay");
       if (r !== this.snapshot.route) this.set({ route: r });
     };
     const quality = async () => {
