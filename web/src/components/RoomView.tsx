@@ -3,6 +3,7 @@ import type { RouteKind } from "../lib/peer";
 import type { RoomConnection, RoomSnapshot } from "../lib/room";
 import type { RoomError } from "../lib/signaling";
 import { useRoom } from "../lib/useRoom";
+import { Player } from "./Player";
 
 interface Props {
   room: RoomConnection;
@@ -63,59 +64,76 @@ export function RoomView({ room, onLeave }: Props) {
     }
   };
 
+  const header = (
+    <header className="topbar">
+      <span className="brand brand-sm">Together</span>
+      {s.status !== "error" && (
+        <span className="code-chip">
+          Room{" "}
+          <b data-testid="room-code" data-code={s.code}>
+            {s.code}
+          </b>
+        </span>
+      )}
+      <p className={`status status-${s.status}`} data-testid="room-status" data-status={s.status}>
+        <span className="dot" aria-hidden />
+        {statusText(s)}
+      </p>
+      {s.signaling === "reconnecting" && <span className="badge badge-warn">Reconnecting…</span>}
+      <span className="spacer" />
+      {s.status === "connected" && (
+        <button className="btn" onClick={() => room.sendNudge()}>
+          Send a heart ❤
+        </button>
+      )}
+      <button className="btn btn-ghost" onClick={onLeave}>
+        {s.status === "error" ? "Back" : "Leave"}
+      </button>
+    </header>
+  );
+
   return (
     <main className="room">
-      <header className="topbar">
-        <span className="brand brand-sm">Together</span>
-        {s.signaling === "reconnecting" && <span className="badge badge-warn">Reconnecting…</span>}
-        <button className="btn btn-ghost" onClick={onLeave}>
-          {s.status === "error" ? "Back" : "Leave"}
-        </button>
-      </header>
+      {header}
 
-      <section className="card room-card">
-        {s.status !== "error" && (
-          <div className="code-block">
-            <span className="label">Room code</span>
-            <span className="room-code" data-testid="room-code" data-code={s.code}>
-              {s.code}
-            </span>
-            <button className="btn" onClick={copyLink} disabled={!inRoom}>
-              {copied ? "Link copied ✓" : "Copy invite link"}
-            </button>
-          </div>
-        )}
+      {inRoom && s.status !== "connected" && (
+        <section className="invite-strip">
+          <span>
+            Send this to your partner: <b className="invite-code">{s.code}</b>
+          </span>
+          <button className="btn" onClick={copyLink}>
+            {copied ? "Link copied ✓" : "Copy invite link"}
+          </button>
+          {s.status === "failed" && (
+            <p className="hint">
+              Your browsers couldn't reach each other directly. This happens on strict networks (some college,
+              office or mobile networks). A relay fallback arrives in Phase 5; for now try another network, such as
+              a phone hotspot.
+            </p>
+          )}
+        </section>
+      )}
 
-        <p className={`status status-${s.status}`} data-testid="room-status" data-status={s.status}>
-          <span className="dot" aria-hidden />
-          {statusText(s)}
-        </p>
+      {inRoom ? (
+        <Player engine={room.sync} />
+      ) : (
+        s.status === "error" && (
+          <section className="card room-card">
+            <p className="hint">Check the code, or create a new room from the start page.</p>
+          </section>
+        )
+      )}
 
-        {s.status === "failed" && (
-          <p className="hint">
-            This happens on strict networks (some college, office or mobile networks). A relay fallback
-            arrives in Phase 5. For now, try another network such as a phone hotspot.
-          </p>
-        )}
-
-        {s.status === "connected" && (
-          <>
-            <dl className="stats">
-              <div>
-                <dt>Round trip</dt>
-                <dd data-testid="rtt">{s.rttMs === undefined ? "measuring…" : `${s.rttMs} ms`}</dd>
-              </div>
-              <div>
-                <dt>Route</dt>
-                <dd data-testid="route">{s.route ? ROUTE_TEXT[s.route] : "checking…"}</dd>
-              </div>
-            </dl>
-            <button className="btn btn-primary" onClick={() => room.sendNudge()}>
-              Send a heart ❤
-            </button>
-          </>
-        )}
-      </section>
+      {s.status === "connected" && (
+        <footer className="netstats">
+          <span>
+            Round trip <b data-testid="rtt">{s.rttMs === undefined ? "measuring…" : `${s.rttMs} ms`}</b>
+          </span>
+          <span>
+            Route <b data-testid="route">{s.route ? ROUTE_TEXT[s.route] : "checking…"}</b>
+          </span>
+        </footer>
+      )}
 
       {/* `key` restarts the float-up animation for every heart received. */}
       {s.nudges > 0 && (

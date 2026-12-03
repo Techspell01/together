@@ -16,6 +16,7 @@ import { getIceServers } from "./iceServers";
 import { PeerSession, type RouteKind } from "./peer";
 import type { PeerMessage } from "./protocol";
 import { generateRoomCode } from "./roomCode";
+import { SyncEngine } from "./sync";
 import {
   WebSocketSignaling,
   type PeerRef,
@@ -56,6 +57,10 @@ export class RoomConnection {
   private createAttempts = 0;
   private timers: ReturnType<typeof setInterval>[] = [];
   private left = false;
+  /** Smoothed round-trip time; half of it estimates one-way latency for sync. */
+  private rttSmoothMs: number | undefined;
+  /** Keeps the two video players in step (Phase 2). */
+  readonly sync: SyncEngine;
 
   /** Make a brand-new room with a fresh random code. */
   static create(factory = defaultFactory): RoomConnection {
@@ -73,6 +78,11 @@ export class RoomConnection {
     private readonly factory: SignalingFactory,
   ) {
     this.snapshot = { code, status: "connecting", signaling: "connecting", partnerLeft: false, nudges: 0 };
+    this.sync = new SyncEngine(
+      this.self.peerId,
+      (msg) => this.session?.send(msg) ?? false,
+      () => (this.rttSmoothMs ?? 0) / 2000,
+    );
     this.connectSignaling();
   }
 
@@ -91,6 +101,7 @@ export class RoomConnection {
   leave(): void {
     this.left = true;
     this.endSession();
+    this.sync.destroy();
     this.signaling?.close();
     this.signaling = null;
     rememberRoom(null);
@@ -163,9 +174,12 @@ export class RoomConnection {
       onChannelOpen: () => {
         this.set({ status: "connected" });
         this.startTimers();
+        this.sync.onPeerConnected();
       },
       onChannelClose: () => {
-        if (this.session === session) this.set({ status: "linking" });
+        if (this.session !== session) return;
+        this.set({ status: "linking" });
+        this.sync.onPeerDisconnected();
       },
       onConnectionState: (state) => {
         if (this.session !== session) return;
@@ -187,6 +201,8 @@ export class RoomConnection {
     this.session?.close();
     this.session = null;
     this.remote = null;
+    this.rttSmoothMs = undefined;
+    this.sync.onPeerDisconnected();
   }
 
   private startTimers(): void {
@@ -206,13 +222,19 @@ export class RoomConnection {
       case "ping":
         this.session?.send({ t: "pong", at: msg.at });
         break;
-      case "pong":
+      case "pong": {
         // `at` is our own clock, echoed back, so no clock sync is needed.
-        this.set({ rttMs: Math.round(performance.now() - msg.at) });
+        const sample = performance.now() - msg.at;
+        // Exponential moving average: one slow ping shouldn't jerk the sync.
+        this.rttSmoothMs = this.rttSmoothMs === undefined ? sample : 0.8 * this.rttSmoothMs + 0.2 * sample;
+        this.set({ rttMs: Math.round(this.rttSmoothMs) });
         break;
+      }
       case "nudge":
         this.set({ nudges: this.snapshot.nudges + 1 });
         break;
+      default:
+        this.sync.handle(msg); // playback sync messages
     }
   }
 }

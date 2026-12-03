@@ -4,8 +4,9 @@ A free, peer-to-peer watch-together app for couples. Two people join with a
 6-character room code, then watch in sync, see each other on webcam and talk.
 No accounts, no uploads, nothing stored.
 
-> **Status: Phase 1 of 6.** Rooms, peer-to-peer connection and a DataChannel
-> ping work. The video player, webcams, screen share and deployment come next.
+> **Status: Phase 2 of 6.** Rooms, the peer-to-peer connection and synced
+> local-file playback (play/pause/seek/speed, drift correction, subtitles) work.
+> Webcams, cinema mode, screen share and deployment come next.
 
 ## How it works
 
@@ -36,8 +37,31 @@ No accounts, no uploads, nothing stored.
 | `web/src/lib/signaling.ts` | `SignalingClient` interface + WebSocket implementation (swappable) |
 | `web/src/lib/peer.ts` | RTCPeerConnection with the "perfect negotiation" pattern |
 | `web/src/lib/room.ts` | Room state machine; React-free, rendered via `useRoom` |
+| `web/src/lib/sync.ts` | Playback sync engine: versions, leader heartbeat, drift correction |
+| `web/src/lib/subtitles.ts` | `.srt` to WebVTT conversion (plus Windows-1252 fallback) |
+| `web/src/components/Player.tsx` | Video player with custom controls |
 | `worker/src/index.ts` | Signaling Worker + `Room` Durable Object |
 | `e2e/` | Playwright tests that simulate two (or three) people |
+
+### How playback stays in sync
+Each person plays **their own copy** of the movie; only small control
+messages cross the network.
+
+- **Custom controls.** Every user action goes through `SyncEngine.play()` /
+  `pause()` / `seek()` / `setRate()`, which broadcast it. We never infer
+  intent from the `<video>`'s own events, so applying the partner's action
+  can't echo back in a loop.
+- **Versions.** Each action carries `{seq, by}`. Only newer versions are
+  applied, and simultaneous clicks are settled the same way on both sides
+  (higher `seq` wins, then higher peer id).
+- **Reference clock.** Whoever acted last sends a heartbeat every 2s. The
+  other side compares positions, shifting by half the round-trip time:
+  more than 0.5s off means seek; 0.12–0.5s off means play 5% faster or slower
+  until caught up (invisible); otherwise do nothing.
+- **Late joiner.** On loading a file you send `want-state`, and the partner
+  replies with where they are.
+- **Different cuts.** File durations are compared; more than 2s apart shows a
+  warning on both sides.
 
 ### Why these choices
 - **Cloudflare Worker for signaling** instead of the public PeerJS server: it's
@@ -64,6 +88,7 @@ private window), create a room in one and join with the code in the other.
 
 ```bash
 npx playwright install chromium        # once
+npm test                               # unit tests (sync maths, subtitle conversion)
 npm run test:e2e                       # headless: Chromium + your installed Edge
 SLOWMO=300 npx playwright test --headed   # watch it happen (PowerShell: $env:SLOWMO=300 first)
 npx playwright test --ui               # step through tests interactively
@@ -76,6 +101,9 @@ npx playwright test --ui               # step through tests interactively
 - **Firefox isn't in the automated tests.** Playwright's patched Firefox build
   gathers no ICE candidates on the dev machine, so it gets checked by hand in
   real Firefox.
+- **Video formats** are whatever the browser can decode. MP4 (H.264/AAC)
+  and WebM play everywhere; MKV plays in Chrome/Edge only if its codecs are
+  supported. HEVC/AC3/DTS often aren't, and the app says so.
 - **Room codes** have ~887 million combinations. That's plenty for a private
   room, and a stranger can at most take the empty second seat, but guess
   rate-limiting comes in Phase 5.
