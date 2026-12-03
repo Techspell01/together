@@ -1,0 +1,23 @@
+{
+  "name": "together",
+  "private": true,
+  "description": "Free, peer-to-peer watch-together app for couples",
+  "workspaces": [
+    "web",
+    "worker"
+  ],
+  "scripts": {
+    "dev": "concurrently -k -n signal,web -c magenta,cyan \"npm run dev -w worker\" \"npm run dev -w web\"",
+    "build": "npm run build -w web",
+    "typecheck": "npm run typecheck -w web && npm run typecheck -w worker",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.2",
+    "concurrently": "^10.1.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261129.1": true
+  }
+}
