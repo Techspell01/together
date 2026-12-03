@@ -10,9 +10,17 @@
  *                    ▲            │            │
  *                    └── partner left ─────────┘
  *   Any step can end in `error` (room-level, e.g. full) or `failed` (P2P path).
+ *
+ * Recovery (Phase 5):
+ *  - Stuck on "linking" for LINK_TIMEOUT_MS: one side (the "leader", chosen
+ *    by comparing peer ids so the two never both do it) throws its connection
+ *    away, tells the partner to do the same with a `reset` signal, and starts
+ *    fresh. Up to MAX_RESETS times, then we show `failed`.
+ *  - Connected but no pong for UNSTABLE_MS: flag `unstable` so the UI can say
+ *    "connection is unstable" instead of silently freezing.
  */
 import { randomId, rememberRoom, tabPeerId } from "./ids";
-import { getIceServers } from "./iceServers";
+import { forceRelay, getIceServers, hasTurn } from "./iceServers";
 import { CAM_PROFILE, MOVIE_PROFILE, PeerSession, SCREEN_PROFILE, type RouteKind, type VideoStats } from "./peer";
 import { ScreenShare } from "./screen";
 import { CallEngine } from "./call";
@@ -43,9 +51,21 @@ export interface RoomSnapshot {
   movieStats?: VideoStats & { direction: "out" | "in" };
   /** Hearts received; the UI animates whenever this changes. */
   nudges: number;
+  /** The server gave us a TURN relay to fall back on. */
+  turn: boolean;
+  /** `?relay=1`: all traffic forced through TURN (for testing the relay). */
+  relayOnly: boolean;
+  /** Which connection attempt this is (2+ after an automatic restart). */
+  attempt: number;
+  /** Connected, but the partner has stopped answering pings. */
+  unstable: boolean;
 }
 
 const PING_INTERVAL_MS = 2000;
+const LINK_TIMEOUT_MS = 12_000;
+const MAX_RESETS = 2;
+const UNSTABLE_MS = 6000;
+const WATCHDOG_MS = 1000;
 const ROUTE_REFRESH_MS = 10_000;
 const MAX_CREATE_ATTEMPTS = 3;
 
@@ -63,6 +83,13 @@ export class RoomConnection {
   private left = false;
   /** Smoothed round-trip time; half of it estimates one-way latency for sync. */
   private rttSmoothMs: number | undefined;
+  /** TURN servers from the signaling server's welcome message. */
+  private iceFromServer: RTCIceServer[] = [];
+  /** When we started (re)trying to reach the partner; null once connected. */
+  private linkSince: number | null = null;
+  private resets = 0;
+  private lastPongAt = 0;
+  private readonly watchdogTimer: ReturnType<typeof setInterval>;
   /** Keeps the two video players in step (Phase 2). */
   readonly sync: SyncEngine;
   /**
@@ -92,7 +119,17 @@ export class RoomConnection {
     private readonly intent: "create" | "join",
     private readonly factory: SignalingFactory,
   ) {
-    this.snapshot = { code, status: "connecting", signaling: "connecting", partnerLeft: false, nudges: 0 };
+    this.snapshot = {
+      code,
+      status: "connecting",
+      signaling: "connecting",
+      partnerLeft: false,
+      nudges: 0,
+      turn: false,
+      relayOnly: forceRelay(),
+      attempt: 1,
+      unstable: false,
+    };
     this.sync = new SyncEngine({
       me: this.self.peerId,
       send: (msg) => this.session?.send(msg) ?? false,
@@ -111,6 +148,7 @@ export class RoomConnection {
       streamId: this.screenContainer.id,
       setOutgoing: (stream) => this.session?.setOutgoing("screen", stream, this.screenContainer, SCREEN_PROFILE),
     });
+    this.watchdogTimer = setInterval(() => this.watchdog(), WATCHDOG_MS);
     this.connectSignaling();
   }
 
@@ -128,6 +166,7 @@ export class RoomConnection {
 
   leave(): void {
     this.left = true;
+    clearInterval(this.watchdogTimer);
     this.endSession();
     this.sync.destroy();
     this.call.destroy();
@@ -151,8 +190,10 @@ export class RoomConnection {
       intent: this.intent,
       handlers: {
         onStatus: (signaling) => !this.left && this.set({ signaling }),
-        onWelcome: (peers) => {
+        onWelcome: (peers, iceServers) => {
           rememberRoom(this.snapshot.code);
+          this.iceFromServer = iceServers;
+          this.set({ turn: hasTurn(iceServers) });
           if (peers[0]) this.partnerPresent(peers[0]);
           else if (this.session) this.partnerGone(); // they left while our socket was down
           else this.set({ status: "waiting" });
@@ -164,9 +205,14 @@ export class RoomConnection {
         onSignal: (from, data) => {
           // Ignore signals from an older page load of the partner: they belong
           // to a connection that no longer exists.
-          if (from.peerId === this.remote?.peerId && from.epoch === this.remote.epoch) {
-            this.session?.handleSignal(data);
+          if (from.peerId !== this.remote?.peerId || from.epoch !== this.remote.epoch) return;
+          if ("reset" in data) {
+            // The leader restarted its side of a stuck connection: match it.
+            this.set({ attempt: this.snapshot.attempt + 1 });
+            this.startSession(this.remote);
+            return;
           }
+          this.session?.handleSignal(data);
         },
         onError: (error) => {
           if (error === "taken" && this.intent === "create" && ++this.createAttempts < MAX_CREATE_ATTEMPTS) {
@@ -191,14 +237,23 @@ export class RoomConnection {
 
     // Otherwise the partner is new or reloaded their page; their old
     // connection is gone, so start a clean one.
+    this.resets = 0;
+    this.set({ attempt: 1 });
+    this.startSession(peer);
+  }
+
+  /** (Re)build the peer connection to `peer` from scratch. */
+  private startSession(peer: PeerRef): void {
     this.endSession();
     this.remote = peer;
-    this.set({ status: "linking", partnerLeft: false, rttMs: undefined, route: undefined });
+    this.linkSince = Date.now();
+    this.set({ status: "linking", partnerLeft: false, rttMs: undefined, route: undefined, unstable: false });
 
     const session = new PeerSession({
       // Deterministic and opposite on the two sides: exactly one is polite.
       polite: this.self.peerId < peer.peerId,
-      iceServers: getIceServers(),
+      iceServers: getIceServers(this.iceFromServer),
+      iceTransportPolicy: this.snapshot.relayOnly ? "relay" : "all",
       sendSignal: (data) => this.signaling?.send(data),
       onMessage: (msg) => this.onPeerMessage(msg),
       onTrack: (stream, receiver) => {
@@ -207,7 +262,10 @@ export class RoomConnection {
         this.screen.addRemoteStream(stream, receiver);
       },
       onChannelOpen: () => {
-        this.set({ status: "connected" });
+        this.linkSince = null;
+        this.resets = 0;
+        this.lastPongAt = Date.now();
+        this.set({ status: "connected", unstable: false });
         this.startTimers();
         this.sync.onPeerConnected();
         this.call.onPeerConnected();
@@ -215,16 +273,54 @@ export class RoomConnection {
       },
       onChannelClose: () => {
         if (this.session !== session) return;
+        this.linkSince = Date.now();
         this.set({ status: "linking" });
         this.sync.onPeerDisconnected();
       },
       onConnectionState: (state) => {
         if (this.session !== session) return;
+        // "disconnected" is often temporary (Wi-Fi hiccup); ICE may recover.
+        if (state === "disconnected" && this.snapshot.status === "connected") this.set({ unstable: true });
         if (state === "failed") this.set({ status: "failed" });
-        else if (state === "connected" && this.snapshot.status === "failed") this.set({ status: "connected" });
+        else if (state === "connected") {
+          this.set({ unstable: false, ...(this.snapshot.status === "failed" ? { status: "connected" as const } : {}) });
+        }
       },
     });
     this.session = session;
+  }
+
+  /** Runs every second: restart a connection that's stuck, flag a silent partner. */
+  private watchdog(): void {
+    const { status } = this.snapshot;
+    const now = Date.now();
+
+    if (status === "connected" && !this.snapshot.unstable && now - this.lastPongAt > UNSTABLE_MS) {
+      this.set({ unstable: true });
+    }
+
+    const peer = this.remote;
+    if (!peer || this.linkSince === null || (status !== "linking" && status !== "failed")) return;
+    if (this.snapshot.relayOnly && !this.snapshot.turn) {
+      if (status !== "failed") this.set({ status: "failed" }); // can't ever work: say so now
+      return;
+    }
+    const stuckFor = now - this.linkSince;
+    // Exactly one side drives restarts, or the two would keep resetting each
+    // other's fresh attempts. The other side waits for its `reset` signal.
+    const leader = this.self.peerId > peer.peerId;
+    if (leader && stuckFor > LINK_TIMEOUT_MS) {
+      if (this.resets < MAX_RESETS) {
+        this.resets++;
+        this.set({ attempt: this.snapshot.attempt + 1 });
+        this.signaling?.send({ reset: true });
+        this.startSession(peer);
+      } else if (status !== "failed") {
+        this.set({ status: "failed" });
+      }
+    } else if (!leader && stuckFor > LINK_TIMEOUT_MS + 4000 && status !== "failed") {
+      this.set({ status: "failed" }); // the leader has stopped retrying
+    }
   }
 
   private partnerGone(): void {
@@ -238,6 +334,7 @@ export class RoomConnection {
     this.session?.close();
     this.session = null;
     this.remote = null;
+    this.linkSince = null;
     this.rttSmoothMs = undefined;
     this.sync.onPeerDisconnected();
     this.call.onPeerDisconnected();
@@ -282,6 +379,8 @@ export class RoomConnection {
       case "pong": {
         // `at` is our own clock, echoed back, so no clock sync is needed.
         const sample = performance.now() - msg.at;
+        this.lastPongAt = Date.now();
+        if (this.snapshot.unstable) this.set({ unstable: false });
         // Exponential moving average: one slow ping shouldn't jerk the sync.
         this.rttSmoothMs = this.rttSmoothMs === undefined ? sample : 0.8 * this.rttSmoothMs + 0.2 * sample;
         this.set({ rttMs: Math.round(this.rttSmoothMs) });

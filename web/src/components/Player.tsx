@@ -479,7 +479,7 @@ export function Player({ engine, call, screen }: Props) {
                 value={scrub ?? Math.min(view.time, view.duration || 0)}
                 onChange={(e) => setScrub(Number(e.target.value))}
               />
-              <span className="time">{formatTime(view.duration)}</span>
+              <span className="time time-total">{formatTime(view.duration)}</span>
               <select
                 className="ctl-select"
                 aria-label="Playback speed"

@@ -16,6 +16,7 @@ const ERROR_TEXT: Record<RoomError, string> = {
   full: "That room already has two people in it.",
   "bad-request": "That link looks broken. Ask your partner to send it again.",
   unreachable: "Can't reach the connection server. Check your internet and try again.",
+  busy: "Too many attempts from your network. Wait a minute, then try again.",
 };
 
 const ROUTE_TEXT: Record<RouteKind, string> = {
@@ -32,14 +33,25 @@ function statusText(s: RoomSnapshot): string {
     case "waiting":
       return s.partnerLeft ? "Your partner left. Waiting for them to come back…" : "Waiting for your partner to join…";
     case "linking":
-      return "Partner found. Connecting directly…";
+      return s.attempt > 1 ? `Still connecting… (attempt ${s.attempt})` : "Partner found. Connecting directly…";
     case "connected":
-      return "Connected to your partner";
+      return s.unstable ? "Connection to your partner is unstable…" : "Connected to your partner";
     case "failed":
-      return "You're both here, but your browsers couldn't reach each other directly.";
+      return "You're both here, but your browsers can't reach each other.";
     case "error":
       return s.error ? ERROR_TEXT[s.error] : "Something went wrong.";
   }
+}
+
+/** What to tell people when no network path works, depending on what we tried. */
+function failedHelp(s: RoomSnapshot): string {
+  if (s.relayOnly && !s.turn) {
+    return "You opened the room with ?relay=1 (relay-only test mode), but no relay (TURN) server is set up, so this can't connect. Remove ?relay=1 from the address, or configure TURN (see the README).";
+  }
+  if (s.turn) {
+    return "Even the relay couldn't get through, so one of your networks blocks it (some strict office or college networks do). Try another network, such as a phone hotspot. We'll keep trying in the background.";
+  }
+  return "Some networks (strict college, office or mobile ones) block direct connections, and this app has no relay (TURN) server set up to fall back on. Try another network, such as a phone hotspot.";
 }
 
 export function RoomView({ room, onLeave }: Props) {
@@ -75,7 +87,12 @@ export function RoomView({ room, onLeave }: Props) {
           </b>
         </span>
       )}
-      <p className={`status status-${s.status}`} data-testid="room-status" data-status={s.status}>
+      <p
+        className={`status status-${s.status} ${s.unstable ? "status-unstable" : ""}`}
+        data-testid="room-status"
+        data-status={s.status}
+        data-unstable={s.unstable}
+      >
         <span className="dot" aria-hidden />
         {statusText(s)}
       </p>
@@ -104,13 +121,7 @@ export function RoomView({ room, onLeave }: Props) {
           <button className="btn" onClick={copyLink}>
             {copied ? "Link copied ✓" : "Copy invite link"}
           </button>
-          {s.status === "failed" && (
-            <p className="hint">
-              Your browsers couldn't reach each other directly. This happens on strict networks (some college,
-              office or mobile networks). A relay fallback arrives in Phase 5; for now try another network, such as
-              a phone hotspot.
-            </p>
-          )}
+          {s.status === "failed" && <p className="hint" data-testid="failed-help">{failedHelp(s)}</p>}
         </section>
       )}
 

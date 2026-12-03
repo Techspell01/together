@@ -246,7 +246,7 @@ button, input { font: inherit; color: inherit; }
 
 @media (max-width: 600px) {
   .card { padding: 22px 18px; }
-  .volume, .controls .time:last-of-type { display: none; }
+  .volume, .time-total { display: none; }
   .controls { gap: 6px; padding: 24px 8px 8px; }
 }
 
@@ -343,3 +343,33 @@ button, input { font: inherit; color: inherit; }
 }
 .banner p { margin: 0; }
 .banner .screen-notes { color: inherit; opacity: 0.85; }
+
+/* ---------- phase 5 ---------- */
+.status-connected.status-unstable .dot { background: var(--warn); box-shadow: none; animation: pulse 1s ease-in-out infinite; }
+
+/*
+ * Phones, outside fullscreen: a 16:9 movie is only ~220px tall, so overlaying
+ * webcams and controls on it would hide the movie. Stack them underneath
+ * instead. In cinema mode (fullscreen, usually landscape) the overlay returns.
+ */
+@media (max-width: 600px) {
+  .stage:not(.cinema) {
+    aspect-ratio: auto; max-height: none;
+    display: flex; flex-direction: column;
+  }
+  .stage:not(.cinema) > video { height: auto; aspect-ratio: 16 / 9; }
+  .stage:not(.cinema) .dropzone { position: relative; inset: auto; min-height: 300px; }
+  .stage:not(.cinema) .screen-layer { inset: 0 0 auto 0; aspect-ratio: 16 / 9; }
+  .stage:not(.cinema) .cam-strip {
+    position: static; transform: none; align-self: center;
+    margin: 8px 0 0; background: none; backdrop-filter: none; -webkit-backdrop-filter: none;
+  }
+  .stage:not(.cinema) .controls {
+    position: static; flex-wrap: wrap; row-gap: 8px;
+    background: none; padding: 10px 10px 12px;
+    opacity: 1;
+  }
+  /* The spacer becomes a line break: playback on row 1, call buttons on row 2. */
+  .stage:not(.cinema) .controls-spacer { flex-basis: 100%; height: 0; }
+  .stage:not(.cinema) .cam-tile { width: 150px; }
+}

@@ -1,0 +1,16 @@
+# Copy to worker/.dev.vars for local testing (that file is git-ignored).
+# In production set these with `npx wrangler secret put NAME` instead.
+# All optional: with no TURN settings the app uses STUN only.
+
+# Option 1: Cloudflare Realtime TURN (short-lived credentials minted per room)
+# TURN_KEY_ID=
+# TURN_KEY_API_TOKEN=
+
+# Option 2: any TURN provider with fixed credentials (Metered Open Relay,
+# ExpressTURN, your own coturn...)
+# TURN_URLS=turn:example.com:3478,turns:example.com:443?transport=tcp
+# TURN_USERNAME=
+# TURN_CREDENTIAL=
+
+# Only these sites may use this Worker (comma-separated). Unset = allow all.
+# ALLOWED_ORIGINS=https://your-app.pages.dev

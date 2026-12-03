@@ -15,17 +15,24 @@ export interface PeerRef {
   epoch: string;
 }
 
-/** What WebRTC needs relayed: a session description, or one ICE candidate. */
+/**
+ * What WebRTC needs relayed: a session description, or one ICE candidate.
+ * `reset` is ours: "I'm starting a fresh connection, drop yours too".
+ */
 export type SignalData =
   | { description: RTCSessionDescriptionInit }
-  | { candidate: RTCIceCandidateInit | null };
+  | { candidate: RTCIceCandidateInit | null }
+  | { reset: true };
 
-export type RoomError = "taken" | "not-found" | "full" | "bad-request" | "unreachable";
+export type RoomError = "taken" | "not-found" | "full" | "bad-request" | "unreachable" | "busy";
 export type SignalingStatus = "connecting" | "open" | "reconnecting" | "closed";
 
 export interface SignalingHandlers {
-  /** We're in. `peers` = whoever was already in the room (0 or 1 people). */
-  onWelcome(peers: PeerRef[]): void;
+  /**
+   * We're in. `peers` = whoever was already in the room (0 or 1 people).
+   * `iceServers` = TURN relay settings from the server, if it has any.
+   */
+  onWelcome(peers: PeerRef[], iceServers: RTCIceServer[]): void;
   onPeerJoined(peer: PeerRef): void;
   onPeerLeft(peer: PeerRef): void;
   onSignal(from: PeerRef, data: SignalData): void;
@@ -49,7 +56,7 @@ export interface SignalingClient {
 export type SignalingFactory = (opts: SignalingOptions) => SignalingClient;
 
 type ServerMessage =
-  | { type: "welcome"; peers: PeerRef[] }
+  | { type: "welcome"; peers: PeerRef[]; iceServers?: RTCIceServer[] }
   | { type: "peer-joined"; peer: PeerRef }
   | { type: "peer-left"; peer: PeerRef }
   | { type: "signal"; from: PeerRef; data: SignalData }
@@ -124,7 +131,7 @@ export class WebSocketSignaling implements SignalingClient {
           this.intent = "join"; // the room exists now, so any reconnect is a re-join
           handlers.onStatus("open");
           for (const queued of this.outbox.splice(0)) ws.send(queued);
-          handlers.onWelcome(msg.peers);
+          handlers.onWelcome(msg.peers, Array.isArray(msg.iceServers) ? msg.iceServers : []);
           break;
         case "peer-joined":
           handlers.onPeerJoined(msg.peer);

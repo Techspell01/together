@@ -11,10 +11,17 @@
  * it is a natural, race-free place to enforce "max 2 people per room".
  */
 import { DurableObject } from "cloudflare:workers";
+import { isAllowedOrigin, RateLimiter } from "./guard";
+import { getIceServers, type IceServer, type TurnEnv } from "./turn";
 
-export interface Env {
+export interface Env extends TurnEnv {
   ROOMS: DurableObjectNamespace<Room>;
+  /** Comma-separated origins allowed to use this Worker, e.g. "https://together.pages.dev". */
+  ALLOWED_ORIGINS?: string;
 }
+
+/** Room joins per IP per minute: plenty for people, slow for code-guessing scripts. */
+const joinLimiter = new RateLimiter(30, 60_000);
 
 /** Must match web/src/lib/roomCode.ts. 31 symbols: no 0/O or 1/I/L look-alikes. */
 const CODE_RE = /^[ABCDEFGHJKMNPQRSTUVWXYZ23456789]{6}$/;
@@ -37,6 +44,13 @@ export default {
     if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
       return new Response("Expected a WebSocket upgrade", { status: 426 });
     }
+    if (!isAllowedOrigin(request.headers.get("Origin"), env.ALLOWED_ORIGINS)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    // Cloudflare sets the visitor's IP. Locally (wrangler dev) it's absent or
+    // loopback, and the test suite opens many rooms quickly, so don't limit it.
+    const ip = request.headers.get("CF-Connecting-IP");
+    if (ip && !isLoopback(ip) && !joinLimiter.allow(ip)) return rejectSocket("busy");
 
     // idFromName is deterministic: every request for code "K7Q2MX", from
     // anywhere in the world, reaches the same Room instance.
@@ -44,6 +58,23 @@ export default {
     return room.fetch(request);
   },
 } satisfies ExportedHandler<Env>;
+
+function isLoopback(ip: string): boolean {
+  return ip === "::1" || ip.startsWith("127.");
+}
+
+/**
+ * Accept a WebSocket only to tell the client why it can't stay: browsers hide
+ * the HTTP status of a failed upgrade from JavaScript, so a message is the only
+ * way to show a useful error.
+ */
+function rejectSocket(reason: string): Response {
+  const { 0: client, 1: server } = new WebSocketPair();
+  server.accept();
+  server.send(JSON.stringify({ type: "error", reason }));
+  server.close(4000, reason);
+  return new Response(null, { status: 101, webSocket: client });
+}
 
 /** Who owns a socket. Stored on the socket so it survives hibernation. */
 interface PeerRef {
@@ -54,6 +85,9 @@ interface PeerRef {
 }
 
 export class Room extends DurableObject<Env> {
+  /** TURN credentials for this room, reused for 12h (they're valid for 24h). */
+  private ice: { servers: IceServer[]; until: number } | null = null;
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     // Answer the client's keep-alive "ping" without waking the object from
@@ -66,24 +100,19 @@ export class Room extends DurableObject<Env> {
     const intent = params.get("intent");
     const self: PeerRef = { peerId: params.get("peer") ?? "", epoch: params.get("epoch") ?? "" };
 
-    const { 0: client, 1: server } = new WebSocketPair();
-
-    // Rejections are sent as a message over an accepted socket instead of an
-    // HTTP error, because browsers hide a failed upgrade's status code from JS.
-    const reject = (reason: string) => {
-      server.accept();
-      server.send(JSON.stringify({ type: "error", reason }));
-      server.close(4000, reason);
-      return new Response(null, { status: 101, webSocket: client });
-    };
-
     if ((intent !== "create" && intent !== "join") || !ID_RE.test(self.peerId) || !ID_RE.test(self.epoch)) {
-      return reject("bad-request");
+      return rejectSocket("bad-request");
     }
 
+    // Fetch TURN credentials *before* the seat checks below. This is a network
+    // call, and while it's in flight Cloudflare may deliver another join to
+    // this room; doing it later would let two simultaneous joins both pass the
+    // 2-person check. (Storage calls, by contrast, hold other events back.)
+    const iceServers = await this.iceServers();
+
     const exists = (await this.ctx.storage.get<number>("createdAt")) !== undefined;
-    if (intent === "create" && exists) return reject("taken"); // code collision: client picks another
-    if (intent === "join" && !exists) return reject("not-found");
+    if (intent === "create" && exists) return rejectSocket("taken"); // code collision: client picks another
+    if (intent === "join" && !exists) return rejectSocket("not-found");
 
     // If this same tab is already connected (it refreshed, or its network
     // blipped), that old socket is stale. Close it so it doesn't hold a seat.
@@ -92,10 +121,12 @@ export class Room extends DurableObject<Env> {
       if (peerOf(ws)?.peerId === self.peerId) closeQuietly(ws, 4001, "replaced");
       else others.push(ws);
     }
-    if (others.length >= MAX_PEERS) return reject("full");
+    if (others.length >= MAX_PEERS) return rejectSocket("full");
 
     if (!exists) await this.ctx.storage.put("createdAt", Date.now());
     await this.ctx.storage.setAlarm(Date.now() + ROOM_TTL_MS);
+
+    const { 0: client, 1: server } = new WebSocketPair();
 
     // acceptWebSocket (rather than server.accept()) is the Hibernation API:
     // the object can be evicted from memory between messages while the
@@ -104,7 +135,8 @@ export class Room extends DurableObject<Env> {
     server.serializeAttachment(self);
 
     const present = others.map(peerOf).filter((p): p is PeerRef => p !== null);
-    server.send(JSON.stringify({ type: "welcome", peers: present }));
+    // TURN credentials travel only to people who actually got into a room.
+    server.send(JSON.stringify({ type: "welcome", peers: present, iceServers }));
     for (const ws of others) sendQuietly(ws, JSON.stringify({ type: "peer-joined", peer: self }));
 
     return new Response(null, { status: 101, webSocket: client });
@@ -145,6 +177,13 @@ export class Room extends DurableObject<Env> {
       return;
     }
     await this.ctx.storage.deleteAll();
+  }
+
+  private async iceServers(): Promise<IceServer[]> {
+    if (this.ice && Date.now() < this.ice.until) return this.ice.servers;
+    const servers = await getIceServers(this.env);
+    this.ice = { servers, until: Date.now() + 12 * 60 * 60 * 1000 };
+    return servers;
   }
 
   private announceLeave(ws: WebSocket): void {

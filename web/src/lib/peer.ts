@@ -26,6 +26,8 @@ export type RouteKind = "host" | "srflx" | "prflx" | "relay";
 export interface PeerSessionOptions {
   polite: boolean;
   iceServers: RTCIceServer[];
+  /** "relay" = only use TURN (testing); default "all". */
+  iceTransportPolicy?: RTCIceTransportPolicy;
   sendSignal(data: SignalData): void;
   onMessage(msg: PeerMessage): void;
   onChannelOpen(): void;
@@ -105,7 +107,10 @@ export class PeerSession {
   private readonly lastBytes = new Map<string, { bytes: number; at: number }>();
 
   constructor(private readonly opts: PeerSessionOptions) {
-    const pc = new RTCPeerConnection({ iceServers: opts.iceServers });
+    const pc = new RTCPeerConnection({
+      iceServers: opts.iceServers,
+      iceTransportPolicy: opts.iceTransportPolicy ?? "all",
+    });
     this.pc = pc;
 
     // A "negotiated" channel: both sides create it with the same id up front,
@@ -267,6 +272,7 @@ export class PeerSession {
     if (this.closed) return;
     const pc = this.pc;
 
+    if ("reset" in data) return; // handled by RoomConnection before it gets here
     if ("description" in data) {
       const { type, sdp } = data.description;
       const description: RTCSessionDescriptionInit = { type, sdp: sdp && preferStereoOpus(sdp) };

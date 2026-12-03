@@ -4,11 +4,11 @@ A free, peer-to-peer watch-together app for couples. Two people join with a
 6-character room code, then watch in sync, see each other on webcam and talk.
 No accounts, no uploads, nothing stored.
 
-> **Status: Phase 4 of 6.** Webcams, mics, fullscreen cinema mode and screen
-> sharing are in. Rooms, the peer-to-peer connection and watching
+> **Status: Phase 5 of 6.** Everything works locally, including the TURN
+> fallback, automatic recovery and installing it as an app. Rooms, the peer-to-peer connection and watching
 > together work: one person picks a movie and the partner watches it live
 > (both can control it), or both load the same file for full-quality sync.
-> TURN fallback, polish and deployment come next.
+> Free deployment comes next.
 > Webcams, cinema mode, screen share and deployment come next.
 
 ## How it works
@@ -47,6 +47,9 @@ No accounts, no uploads, nothing stored.
 | `web/src/components/Player.tsx` | Player: controls, cinema mode (fullscreen + auto-hide) |
 | `web/src/components/CamStrip.tsx` | The see-through webcam strip |
 | `worker/src/index.ts` | Signaling Worker + `Room` Durable Object |
+| `worker/src/turn.ts` | TURN relay credentials (Cloudflare or fixed), kept server-side |
+| `worker/src/guard.ts` | Origin allow-list and join rate limiting |
+| `web/public/sw.js` | Service worker: installable app, opens offline (caches app files only) |
 | `e2e/` | Playwright tests that simulate two (or three) people |
 
 ### Two ways to watch (chosen automatically)
@@ -115,6 +118,48 @@ most reliable choice for sound.
 - **Different cuts.** File durations are compared; more than 2s apart shows a
   warning on both sides.
 
+### When a direct connection isn't possible: TURN
+Most home networks connect directly using STUN. Some (strict college, office
+or mobile networks) can't, and then a **TURN relay** forwards the packets. The
+media stays end-to-end encrypted; the relay can't read it. Relaying costs
+bandwidth, so it's only used when needed.
+
+TURN settings live in the Worker (secrets) and are handed out in the room's
+welcome message, so they're never in the app's code or this repo. See
+`worker/.dev.vars.example`. Two options:
+
+| | Cloudflare Realtime TURN | Any fixed-credential provider |
+| --- | --- | --- |
+| Set | `TURN_KEY_ID`, `TURN_KEY_API_TOKEN` | `TURN_URLS`, `TURN_USERNAME`, `TURN_CREDENTIAL` |
+| Credentials | short-lived (24h), minted per room | fixed |
+| Free tier | first 1,000 GB/month free (shared with Cloudflare's SFU), then $0.05/GB. The docs disagree on whether TURN used *alone* gets that allowance, and don't say whether a card is needed. Check before relying on it. | depends on provider (e.g. Metered's Open Relay, ExpressTURN, or self-hosted coturn); check their current free limits |
+
+To test the relay: open the app with `?relay=1` (e.g. `https://site/?relay=1#CODE`
+on both sides). That forces all traffic through TURN; the footer then shows
+"Relayed via TURN".
+
+### Staying connected
+- **Stuck handshake:** if two browsers are still "linking" after 12s, one side
+  (picked by comparing ids so they never both do it) throws its connection away
+  and sends a `reset` signal, and both start fresh; up to 2 restarts, then a
+  clear "can't connect" message that explains what to try.
+- **Network blips:** ICE restarts automatically when a path fails (e.g. Wi-Fi
+  to mobile data). If the partner stops answering pings for 6s, the status
+  says "connection is unstable" instead of freezing silently.
+- **Refresh / leave / rejoin:** a refreshed tab rejoins its room
+  automatically; the partner sees "left" and reconnects when they're back.
+
+### Security & privacy
+- WebRTC encrypts all media and messages end to end (DTLS-SRTP), even
+  through TURN.
+- The Worker never sees media or chat; it stores only a "room exists"
+  timestamp, deleted after 24h unused. No analytics, no logs (`observability`
+  off).
+- `ALLOWED_ORIGINS` stops other websites using your Worker or TURN quota;
+  joins are rate-limited per IP (30/min, best effort) to slow down
+  code-guessing; rooms hold at most 2 people, enforced server-side.
+- Room codes: ~887 million combinations, random from `crypto.getRandomValues`.
+
 ### Why these choices
 - **Cloudflare Worker for signaling** instead of the public PeerJS server: it's
   free with no card, enforces the 2-person cap server-side, and isn't a shared
@@ -140,16 +185,15 @@ private window), create a room in one and join with the code in the other.
 
 ```bash
 npx playwright install chromium        # once
-npm test                               # unit tests (sync maths, subtitle conversion)
+npm test                               # unit tests (sync maths, subtitles, TURN config, guards)
 npm run test:e2e                       # headless: Chromium + your installed Edge
 SLOWMO=300 npx playwright test --headed   # watch it happen (PowerShell: $env:SLOWMO=300 first)
 npx playwright test --ui               # step through tests interactively
 ```
 
 ## Known limitations (so far)
-- **No TURN relay yet (Phase 5).** On very strict networks (some college,
-  office or mobile networks) a direct connection is impossible and the app
-  shows a "couldn't reach each other" message.
+- **Without TURN configured**, very strict networks can't connect at all; the
+  app says so and suggests another network.
 - **Firefox isn't in the automated tests.** Playwright's patched Firefox build
   gathers no ICE candidates on the dev machine, so it gets checked by hand in
   real Firefox.
@@ -164,9 +208,6 @@ npx playwright test --ui               # step through tests interactively
   shared. That's their copy protection; this app can't and won't bypass it.
 - **Screen sharing needs a desktop browser**; phones can watch a share but
   not start one.
-- **Rare stuck connection:** once in many automated runs, two browsers stayed
-  on "linking". It's not reproducible; Phase 5 adds a watchdog that restarts a
-  stuck handshake.
 - **Use headphones.** Echo cancellation removes your partner's voice from
   your mic, but not the movie playing from your speakers, so without
   headphones they hear the movie twice. The app shows a tip.
@@ -178,9 +219,6 @@ npx playwright test --ui               # step through tests interactively
 - **Video formats** are whatever the browser can decode. MP4 (H.264/AAC)
   and WebM play everywhere; MKV plays in Chrome/Edge only if its codecs are
   supported. HEVC/AC3/DTS often aren't, and the app says so.
-- **Room codes** have ~887 million combinations. That's plenty for a private
-  room, and a stranger can at most take the empty second seat, but guess
-  rate-limiting comes in Phase 5.
 - `npm audit` flags `ws` inside miniflare, wrangler's local simulator. It's
   dev-only and never deployed.
 

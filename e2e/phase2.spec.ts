@@ -133,10 +133,15 @@ test("drift is corrected automatically", async ({ browser }) => {
   await expect.poll(async () => (await video(b)).paused).toBe(false);
 
   // Knock B 3 seconds off behind the sync engine's back, like a long stall would.
-  await b.evaluate(() => {
-    document.querySelector<HTMLVideoElement>("[data-testid=local-video]")!.currentTime += 3;
+  // (Checked inside the same step: a heartbeat can arrive and fix it within
+  // milliseconds, which is the point, so measuring afterwards would race.)
+  const jumped = await b.evaluate(() => {
+    const v = document.querySelector<HTMLVideoElement>("[data-testid=local-video]")!;
+    const before = v.currentTime;
+    v.currentTime += 3;
+    return v.currentTime - before;
   });
-  expect(await gap(a, b)).toBeGreaterThan(2);
+  expect(jumped).toBeGreaterThan(2.5);
 
   // Within a couple of heartbeats B is pulled back.
   await expect.poll(() => gap(a, b), { timeout: 8000 }).toBeLessThan(0.5);
