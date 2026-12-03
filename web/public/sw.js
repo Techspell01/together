@@ -9,9 +9,9 @@
  *  - The page itself: network first, so updates arrive immediately; the
  *    cached copy is only used when offline.
  *  - /assets/*: Vite puts a content hash in these file names, so a cached copy
- *    can never be stale: cache first.
+ *    can never be stale: cache first. Same for /fonts/* (they never change).
  */
-const CACHE = "together-v1";
+const CACHE = "together-v2"; // bump when cached shell files change
 const BASE = new URL("./", self.registration.scope).pathname;
 const SHELL = [BASE, `${BASE}manifest.webmanifest`, `${BASE}icon-192.png`, `${BASE}icon.svg`];
 
@@ -48,7 +48,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  if (url.pathname.startsWith(`${BASE}assets/`) || SHELL.includes(url.pathname)) {
+  const immutable = url.pathname.startsWith(`${BASE}assets/`) || url.pathname.startsWith(`${BASE}fonts/`);
+  if (immutable || SHELL.includes(url.pathname)) {
     event.respondWith(
       caches.match(request).then(
         (hit) =>
