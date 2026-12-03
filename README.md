@@ -4,8 +4,9 @@ A free, peer-to-peer watch-together app for couples. Two people join with a
 6-character room code, then watch in sync, see each other on webcam and talk.
 No accounts, no uploads, nothing stored.
 
-> **Status: Phase 2 of 6.** Rooms, the peer-to-peer connection and synced
-> local-file playback (play/pause/seek/speed, drift correction, subtitles) work.
+> **Status: Phase 2 of 6.** Rooms, the peer-to-peer connection and watching
+> together work: one person picks a movie and the partner watches it live
+> (both can control it), or both load the same file for full-quality sync.
 > Webcams, cinema mode, screen share and deployment come next.
 
 ## How it works
@@ -43,9 +44,27 @@ No accounts, no uploads, nothing stored.
 | `worker/src/index.ts` | Signaling Worker + `Room` Durable Object |
 | `e2e/` | Playwright tests that simulate two (or three) people |
 
-### How playback stays in sync
-Each person plays **their own copy** of the movie; only small control
-messages cross the network.
+### Two ways to watch (chosen automatically)
+**Stream mode: only one of you has the movie.** The host's browser plays
+the file and `video.captureStream()` turns the picture and sound into a live
+stream, sent over the same direct WebRTC connection (up to 6 Mbps video,
+stereo Opus audio). The viewer's buttons send a `cmd` message; the host's
+browser applies it to the real movie, so either person can pause, play or
+skip.
+
+- Quality depends on the host's **upload** speed.
+- For some files (notably VP9 `.webm`), Chrome/Edge capture the picture but
+  never pass frames to the WebRTC encoder, so the partner would get sound and a
+  black screen. A watchdog notices when no frames go out while playing and
+  switches to a **canvas relay**: each frame is drawn onto a hidden canvas and
+  the canvas is streamed instead.
+
+**Sync mode: you both have the same file.** Each plays their own copy at
+full quality with no delay; only control messages cross the network. If the
+viewer loads the file ("I have this file too"), streaming stops and the app
+switches to this mode.
+
+### How sync mode keeps two players together
 
 - **Custom controls.** Every user action goes through `SyncEngine.play()` /
   `pause()` / `seek()` / `setRate()`, which broadcast it. We never infer
@@ -101,6 +120,9 @@ npx playwright test --ui               # step through tests interactively
 - **Firefox isn't in the automated tests.** Playwright's patched Firefox build
   gathers no ICE candidates on the dev machine, so it gets checked by hand in
   real Firefox.
+- **Streaming needs Chrome or Edge on the host's side** (`captureStream`). The
+  viewer can use any browser. In stream mode subtitles show only for the host,
+  because they're drawn over the video rather than captured into it.
 - **Video formats** are whatever the browser can decode. MP4 (H.264/AAC)
   and WebM play everywhere; MKV plays in Chrome/Edge only if its codecs are
   supported. HEVC/AC3/DTS often aren't, and the app says so.

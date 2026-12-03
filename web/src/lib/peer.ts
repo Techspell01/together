@@ -31,6 +31,26 @@ export interface PeerSessionOptions {
   onChannelOpen(): void;
   onChannelClose(): void;
   onConnectionState(state: RTCPeerConnectionState): void;
+  /** A media track arrived from the partner, grouped in the stream they sent it in. */
+  onTrack(stream: MediaStream): void;
+}
+
+/** Upper bounds for the live movie stream; WebRTC adapts below these to the network. */
+const MOVIE_VIDEO_BITRATE = 6_000_000;
+const MOVIE_AUDIO_BITRATE = 256_000;
+
+/**
+ * WebRTC sends Opus audio in mono unless the *receiver* says it can take
+ * stereo. We add `stereo=1` to the description we receive, so our own encoder
+ * believes the partner asked for stereo. Fine for voice, essential for movies.
+ * (Editing a *remote* description like this is a widely used, safe tweak.)
+ */
+export function preferStereoOpus(sdp: string): string {
+  const pt = sdp.match(/a=rtpmap:(\d+) opus\/48000\/2/i)?.[1];
+  if (!pt) return sdp;
+  return sdp.replace(new RegExp(`a=fmtp:${pt} (.*)`, "g"), (line, params: string) =>
+    params.includes("stereo=1") ? line : `a=fmtp:${pt} ${params};stereo=1;sprop-stereo=1;maxaveragebitrate=${MOVIE_AUDIO_BITRATE}`,
+  );
 }
 
 export class PeerSession {
@@ -41,6 +61,8 @@ export class PeerSession {
   private closed = false;
   /** Signals are handled strictly one at a time; see handleSignal. */
   private queue: Promise<void> = Promise.resolve();
+  /** The senders carrying our movie, by track kind ("video" / "audio"). */
+  private readonly movieSenders = new Map<string, RTCRtpSender>();
 
   constructor(private readonly opts: PeerSessionOptions) {
     const pc = new RTCPeerConnection({ iceServers: opts.iceServers });
@@ -81,6 +103,42 @@ export class PeerSession {
       if (pc.iceConnectionState === "failed") pc.restartIce();
     };
     pc.onconnectionstatechange = () => opts.onConnectionState(pc.connectionState);
+
+    pc.ontrack = (ev) => {
+      if (ev.streams[0]) opts.onTrack(ev.streams[0]);
+    };
+  }
+
+  /**
+   * Start, change or stop sending the movie.
+   *
+   * The first time, addTransceiver() adds a video and an audio "slot" to the
+   * connection, which triggers one renegotiation (handled by
+   * onnegotiationneeded above). After that, replaceTrack() swaps what flows
+   * through those slots, or sends nothing (null), with no renegotiation, so
+   * changing the file or pausing the stream is instant.
+   *
+   * `container` is a stable MediaStream whose id travels with the tracks, so
+   * the partner can tell "the movie" apart from webcams (Phase 3).
+   */
+  setOutgoingMovie(stream: MediaStream | null, container: MediaStream): void {
+    for (const kind of ["video", "audio"] as const) {
+      const track = stream?.getTracks().find((t) => t.kind === kind && t.readyState === "live") ?? null;
+      // "motion": when bandwidth is short, keep the frame rate smooth and
+      // lower the resolution instead (right for film, unlike for slides).
+      if (track?.kind === "video") track.contentHint = "motion";
+      const sender = this.movieSenders.get(kind);
+      if (sender) {
+        sender.replaceTrack(track).catch((err) => console.warn("[peer] replaceTrack failed", err));
+      } else if (track) {
+        const transceiver = this.pc.addTransceiver(track, {
+          direction: "sendonly",
+          streams: [container],
+          sendEncodings: [{ maxBitrate: kind === "video" ? MOVIE_VIDEO_BITRATE : MOVIE_AUDIO_BITRATE }],
+        });
+        this.movieSenders.set(kind, transceiver.sender);
+      }
+    }
   }
 
   /**
@@ -119,6 +177,17 @@ export class PeerSession {
     return local?.candidateType;
   }
 
+  /** Frames encoded so far for the outgoing movie video, to detect a stalled source. */
+  async movieFramesEncoded(): Promise<number | undefined> {
+    const sender = this.movieSenders.get("video");
+    if (!sender?.track) return undefined;
+    let frames: number | undefined;
+    (await sender.getStats()).forEach((s) => {
+      if (s.type === "outbound-rtp") frames = (s as RTCOutboundRtpStreamStats).framesEncoded;
+    });
+    return frames;
+  }
+
   close(): void {
     this.closed = true;
     this.channel.close();
@@ -130,7 +199,8 @@ export class PeerSession {
     const pc = this.pc;
 
     if ("description" in data) {
-      const description = data.description;
+      const { type, sdp } = data.description;
+      const description: RTCSessionDescriptionInit = { type, sdp: sdp && preferStereoOpus(sdp) };
       // Glare: an offer arrives while we are busy making (or holding) our own.
       const offerCollision =
         description.type === "offer" && (this.makingOffer || pc.signalingState !== "stable");

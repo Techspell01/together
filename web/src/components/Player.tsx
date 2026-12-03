@@ -26,6 +26,16 @@ function useMediaState(video: HTMLVideoElement | null) {
   return m;
 }
 
+/** Re-render a few times a second while `active` (for the viewer's clock). */
+function useTicker(active: boolean): void {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    const id = setInterval(() => setTick((n) => n + 1), 250);
+    return () => clearInterval(id);
+  }, [active]);
+}
+
 export function Player({ engine }: Props) {
   const sync = useStore(engine);
   const [file, setFile] = useState<File | null>(null);
@@ -35,11 +45,23 @@ export function Player({ engine }: Props) {
   const [error, setError] = useState<string>();
   const [scrub, setScrub] = useState<number | null>(null);
   const [volume, setVolume] = useState(1);
-  const [video, setVideo] = useState<HTMLVideoElement | null>(null); // callback ref: re-runs effects on mount
+  // Callback refs (via useState) so effects re-run when the element mounts.
+  const [video, setVideo] = useState<HTMLVideoElement | null>(null);
+  const [remoteVideo, setRemoteVideo] = useState<HTMLVideoElement | null>(null);
+  const [remoteBlocked, setRemoteBlocked] = useState(false);
   const seekRef = useRef<HTMLInputElement>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const subsInput = useRef<HTMLInputElement>(null);
   const m = useMediaState(video);
+
+  /** Watching the partner's live stream instead of our own file. */
+  const viewing = !src && sync.partnerMovie !== undefined;
+  useTicker(viewing && sync.mirror?.s.paused === false);
+
+  // What the controls show: our own <video>, or (viewing) the host's reported state.
+  const view = viewing
+    ? { time: engine.position(), duration: sync.partner?.duration ?? 0, paused: sync.mirror?.s.paused ?? true }
+    : m;
 
   // A blob: URL lets the <video> read the file straight from disk. Nothing is uploaded.
   useEffect(() => {
@@ -57,9 +79,21 @@ export function Player({ engine }: Props) {
     return () => engine.attach(null);
   }, [engine, video]);
 
+  // Show the partner's live movie. srcObject (not src) is how a <video>
+  // plays a MediaStream instead of a file.
+  useEffect(() => {
+    if (!remoteVideo || !sync.partnerMovie) return;
+    remoteVideo.srcObject = sync.partnerMovie;
+    remoteVideo
+      .play()
+      .then(() => setRemoteBlocked(false))
+      .catch((err: DOMException) => err.name === "NotAllowedError" && setRemoteBlocked(true));
+  }, [remoteVideo, sync.partnerMovie]);
+
   useEffect(() => {
     if (video) video.volume = volume;
-  }, [video, volume]);
+    if (remoteVideo) remoteVideo.volume = volume;
+  }, [video, remoteVideo, volume]);
 
   useEffect(() => {
     const track = video?.textTracks[0];
@@ -77,12 +111,14 @@ export function Player({ engine }: Props) {
     };
     el.addEventListener("change", commit);
     return () => el.removeEventListener("change", commit);
-  }, [engine, src]);
+  }, [engine, src, viewing]);
 
   // Keyboard shortcuts, unless the user is typing or focused on a control.
+  const hasMovie = Boolean(src) || viewing;
   useEffect(() => {
+    if (!hasMovie) return;
     const onKey = (e: KeyboardEvent) => {
-      if (!src || (e.target as HTMLElement).closest("input, select, textarea, button")) return;
+      if ((e.target as HTMLElement).closest("input, select, textarea, button")) return;
       if (e.key === " " || e.key === "k") engine.toggle();
       else if (e.key === "ArrowLeft") engine.seekBy(-5);
       else if (e.key === "ArrowRight") engine.seekBy(5);
@@ -93,7 +129,7 @@ export function Player({ engine }: Props) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, src]);
+  }, [engine, hasMovie]);
 
   const pickFile = (f: File | undefined) => f && setFile(f);
   const onDrop = (e: DragEvent) => {
@@ -106,11 +142,12 @@ export function Player({ engine }: Props) {
     setSubsOn(true);
   };
 
-  const partnerLine = !sync.partnerConnected
-    ? null
-    : sync.partner
-      ? `Partner's file: ${sync.partner.name} (${formatTime(sync.partner.duration)})`
-      : "Your partner hasn't picked their file yet.";
+  let partnerLine: string | null = null;
+  if (viewing) partnerLine = `Watching "${sync.partner?.name ?? "your partner's movie"}" live from your partner.`;
+  else if (sync.streamingOut) partnerLine = "Your partner is watching your movie live.";
+  else if (sync.partnerConnected && sync.partner) {
+    partnerLine = `Partner's file: ${sync.partner.name} (${formatTime(sync.partner.duration)})`;
+  }
 
   return (
     <section className="player">
@@ -139,92 +176,115 @@ export function Player({ engine }: Props) {
       )}
 
       <div className="stage" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
-        {!src ? (
-          <div className="dropzone">
-            <p className="dropzone-title">Pick your copy of the movie</p>
-            <p className="hint">
-              You each choose the same movie from your own computer. Only play/pause/seek is shared. The file never
-              leaves your device.
-            </p>
-            <button className="btn btn-primary" onClick={() => fileInput.current?.click()}>
-              Choose video file
-            </button>
-            <p className="hint">or drop it here</p>
-          </div>
+        {src ? (
+          // Distinct `key`s: without them React would reuse the same <video>
+          // element when switching between the stream and our own file, and
+          // a leftover srcObject (live stream) silently overrides src.
+          <video
+            key="local"
+            ref={setVideo}
+            data-testid="local-video"
+            src={src}
+            playsInline
+            onClick={() => engine.toggle()}
+            onLoadedMetadata={(e) =>
+              file && engine.fileLoaded({ name: file.name, size: file.size, duration: e.currentTarget.duration })
+            }
+            onError={() =>
+              setError(
+                "Your browser can't play this file's format. MP4 (H.264 + AAC) and WebM work everywhere; MKV works in Chrome/Edge only if its codecs are supported.",
+              )
+            }
+          >
+            {subs && <track key={subs} kind="subtitles" src={subs} srcLang="und" label="Subtitles" default />}
+          </video>
+        ) : viewing ? (
+          <video key="remote" ref={setRemoteVideo} data-testid="remote-video" playsInline autoPlay onClick={() => engine.toggle()} />
         ) : (
-          <>
-            <video
-              ref={setVideo}
-              src={src}
-              playsInline
-              onClick={() => engine.toggle()}
-              onLoadedMetadata={(e) =>
-                file && engine.fileLoaded({ name: file.name, size: file.size, duration: e.currentTarget.duration })
-              }
-              onError={() =>
-                setError(
-                  "Your browser can't play this file's format. MP4 (H.264 + AAC) and WebM work everywhere; MKV works in Chrome/Edge only if its codecs are supported.",
-                )
-              }
+          <div className="dropzone">
+            {sync.partner && sync.partnerConnected ? (
+              <p className="dropzone-title">Connecting to your partner's movie…</p>
+            ) : (
+              <>
+                <p className="dropzone-title">Pick a movie to watch together</p>
+                <p className="hint">
+                  Your partner sees it live, and either of you can pause, play or skip. It goes straight from your
+                  computer to theirs, never through a server.
+                </p>
+                <button className="btn btn-primary" onClick={() => fileInput.current?.click()}>
+                  Choose video file
+                </button>
+                <p className="hint">or drop it here</p>
+              </>
+            )}
+          </div>
+        )}
+
+        {(sync.needsGesture || (viewing && remoteBlocked)) && (
+          <button
+            className="gesture"
+            onClick={() => {
+              if (viewing) void remoteVideo?.play().then(() => setRemoteBlocked(false));
+              else engine.resumeAfterGesture();
+            }}
+          >
+            ▶ Your partner pressed play. Click to start.
+          </button>
+        )}
+        {sync.notice?.text && (
+          <div key={sync.notice.id} className="toast" role="status">
+            {sync.notice.text}
+          </div>
+        )}
+
+        {hasMovie && (
+          <div className="controls">
+            <button
+              className="ctl"
+              aria-label={view.paused ? "Play" : "Pause"}
+              onClick={() => (view.paused ? engine.play() : engine.pause())}
             >
-              {subs && <track key={subs} kind="subtitles" src={subs} srcLang="und" label="Subtitles" default />}
-            </video>
-
-            {sync.needsGesture && (
-              <button className="gesture" onClick={() => engine.resumeAfterGesture()}>
-                ▶ Your partner pressed play. Click to start.
-              </button>
-            )}
-            {sync.notice?.text && (
-              <div key={sync.notice.id} className="toast" role="status">
-                {sync.notice.text}
-              </div>
-            )}
-
-            <div className="controls">
-              <button
-                className="ctl"
-                aria-label={m.paused ? "Play" : "Pause"}
-                onClick={() => (m.paused ? engine.play() : engine.pause())}
-              >
-                {m.paused ? "▶" : "❚❚"}
-              </button>
-              <span className="time">{formatTime(scrub ?? m.time)}</span>
-              <input
-                ref={seekRef}
-                className="seek"
-                type="range"
-                aria-label="Seek"
-                min={0}
-                max={m.duration || 0}
-                step={0.1}
-                value={scrub ?? m.time}
-                onChange={(e) => setScrub(Number(e.target.value))}
-              />
-              <span className="time">{formatTime(m.duration)}</span>
-              <select
-                className="ctl-select"
-                aria-label="Playback speed"
-                value={sync.rate}
-                onChange={(e) => engine.setRate(Number(e.target.value))}
-              >
-                {SPEEDS.map((r) => (
-                  <option key={r} value={r}>
-                    {r}×
-                  </option>
-                ))}
-              </select>
-              <input
-                className="volume"
-                type="range"
-                aria-label="Volume"
-                min={0}
-                max={1}
-                step={0.05}
-                value={volume}
-                onChange={(e) => setVolume(Number(e.target.value))}
-              />
-              {subs ? (
+              {view.paused ? "▶" : "❚❚"}
+            </button>
+            <span className="time">{formatTime(scrub ?? view.time)}</span>
+            <input
+              ref={seekRef}
+              className="seek"
+              type="range"
+              aria-label="Seek"
+              min={0}
+              max={view.duration || 0}
+              step={0.1}
+              value={scrub ?? Math.min(view.time, view.duration || 0)}
+              onChange={(e) => setScrub(Number(e.target.value))}
+            />
+            <span className="time">{formatTime(view.duration)}</span>
+            <select
+              className="ctl-select"
+              aria-label="Playback speed"
+              value={sync.rate}
+              onChange={(e) => engine.setRate(Number(e.target.value))}
+            >
+              {SPEEDS.map((r) => (
+                <option key={r} value={r}>
+                  {r}×
+                </option>
+              ))}
+            </select>
+            <input
+              className="volume"
+              type="range"
+              aria-label="Volume"
+              min={0}
+              max={1}
+              step={0.05}
+              value={volume}
+              onChange={(e) => setVolume(Number(e.target.value))}
+            />
+            {/* Subtitles are drawn on top of the local <video> and aren't part of
+                the captured stream, so in stream mode only the host has them. */}
+            {!viewing &&
+              (subs ? (
                 <button className="ctl ctl-text" aria-pressed={subsOn} onClick={() => setSubsOn(!subsOn)}>
                   CC {subsOn ? "on" : "off"}
                 </button>
@@ -232,25 +292,39 @@ export function Player({ engine }: Props) {
                 <button className="ctl ctl-text" onClick={() => subsInput.current?.click()}>
                   + Subtitles
                 </button>
-              )}
-            </div>
-          </>
+              ))}
+          </div>
         )}
       </div>
 
       {error && <p className="banner banner-bad">{error}</p>}
 
       <div className="player-meta">
+        {sync.streamingOut && (
+          <span className="live-badge" data-testid="streaming">
+            ● Live to partner
+          </span>
+        )}
         {partnerLine && <span data-testid="partner-file">{partnerLine}</span>}
         {sync.driftMs !== undefined && Math.abs(sync.driftMs) < 500 && (
           <span className="in-sync" data-testid="drift">
             In sync (±{Math.abs(sync.driftMs)} ms)
           </span>
         )}
-        {src && (
+        {src ? (
           <button className="btn btn-ghost btn-sm" onClick={() => fileInput.current?.click()}>
             Change file
           </button>
+        ) : (
+          viewing && (
+            <button
+              className="btn btn-ghost btn-sm"
+              title="Play your own copy for full quality and no delay"
+              onClick={() => fileInput.current?.click()}
+            >
+              I have this file too
+            </button>
+          )
         )}
       </div>
     </section>

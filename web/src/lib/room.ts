@@ -61,6 +61,11 @@ export class RoomConnection {
   private rttSmoothMs: number | undefined;
   /** Keeps the two video players in step (Phase 2). */
   readonly sync: SyncEngine;
+  /**
+   * Stable wrapper for our outgoing movie tracks. Its id travels with them,
+   * so the partner can tell the movie apart from webcam tracks.
+   */
+  private readonly movieContainer = new MediaStream();
 
   /** Make a brand-new room with a fresh random code. */
   static create(factory = defaultFactory): RoomConnection {
@@ -78,11 +83,14 @@ export class RoomConnection {
     private readonly factory: SignalingFactory,
   ) {
     this.snapshot = { code, status: "connecting", signaling: "connecting", partnerLeft: false, nudges: 0 };
-    this.sync = new SyncEngine(
-      this.self.peerId,
-      (msg) => this.session?.send(msg) ?? false,
-      () => (this.rttSmoothMs ?? 0) / 2000,
-    );
+    this.sync = new SyncEngine({
+      me: this.self.peerId,
+      send: (msg) => this.session?.send(msg) ?? false,
+      oneWayS: () => (this.rttSmoothMs ?? 0) / 2000,
+      movieStreamId: this.movieContainer.id,
+      setOutgoingMovie: (stream) => this.session?.setOutgoingMovie(stream, this.movieContainer),
+      movieFramesEncoded: async () => this.session?.movieFramesEncoded(),
+    });
     this.connectSignaling();
   }
 
@@ -171,6 +179,7 @@ export class RoomConnection {
       iceServers: getIceServers(),
       sendSignal: (data) => this.signaling?.send(data),
       onMessage: (msg) => this.onPeerMessage(msg),
+      onTrack: (stream) => this.sync.addRemoteStream(stream),
       onChannelOpen: () => {
         this.set({ status: "connected" });
         this.startTimers();

@@ -27,12 +27,12 @@ async function connectedPair(browser: Browser): Promise<[Page, Page]> {
 
 async function loadMovie(page: Page, file: string): Promise<void> {
   await page.getByTestId("file-input").setInputFiles(file);
-  await expect.poll(() => page.evaluate(() => document.querySelector("video")?.readyState ?? 0)).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => page.evaluate(() => document.querySelector<HTMLVideoElement>("[data-testid=local-video]")?.readyState ?? 0)).toBeGreaterThanOrEqual(1);
 }
 
 const video = (page: Page): Promise<VideoState> =>
   page.evaluate(() => {
-    const v = document.querySelector("video")!;
+    const v = document.querySelector<HTMLVideoElement>("[data-testid=local-video]")!;
     return { t: v.currentTime, paused: v.paused, rate: v.playbackRate };
   });
 
@@ -43,6 +43,54 @@ async function gap(a: Page, b: Page): Promise<number> {
   const a2 = (await video(a)).t;
   return Math.abs((a1 + a2) / 2 - bt);
 }
+
+const remoteVideo = (page: Page) =>
+  page.evaluate(() => {
+    const v = document.querySelector<HTMLVideoElement>("[data-testid=remote-video]");
+    const stream = v?.srcObject as MediaStream | null;
+    return {
+      width: v?.videoWidth ?? 0,
+      audioTracks: stream?.getAudioTracks().length ?? 0,
+      videoTracks: stream?.getVideoTracks().length ?? 0,
+    };
+  });
+
+test("only one person picks the movie; the partner watches it live and controls it", async ({ browser }) => {
+  const [a, b] = await connectedPair(browser);
+  await loadMovie(a, MOVIE_60);
+
+  // B never picks a file, yet sees A's movie (video + audio) arriving live.
+  await expect(a.getByTestId("streaming")).toBeVisible();
+  await expect(b.getByTestId("remote-video")).toBeVisible();
+  await expect(b.getByTestId("partner-file")).toContainText("live from your partner");
+  await expect.poll(async () => (await remoteVideo(b)).videoTracks).toBe(1);
+  await expect.poll(async () => (await remoteVideo(b)).audioTracks).toBe(1);
+
+  // B's buttons drive A's real movie.
+  await b.getByRole("button", { name: "Play" }).click();
+  await expect.poll(async () => (await video(a)).paused).toBe(false);
+  await expect(a.getByRole("status")).toContainText("Partner pressed play");
+  await expect.poll(async () => (await remoteVideo(b)).width).toBeGreaterThan(0); // frames are flowing
+  await expect(b.getByRole("button", { name: "Pause" })).toBeVisible(); // B's controls follow A
+
+  await b.getByLabel("Seek").fill("40");
+  await expect.poll(async () => (await video(a)).t).toBeGreaterThan(39.5);
+  await b.getByRole("button", { name: "Pause" }).click();
+  await expect.poll(async () => (await video(a)).paused).toBe(true);
+  await expect(b.locator(".time").first()).toHaveText(/^0:4\d$/); // B's clock shows A's position
+
+  // A's controls drive the stream too.
+  await a.getByRole("button", { name: "Play" }).click();
+  await expect(b.getByRole("status")).toContainText("Partner pressed play");
+  await expect(b.getByRole("button", { name: "Pause" })).toBeVisible();
+
+  // If B loads the same file after all, they switch to full-quality local sync.
+  await loadMovie(b, MOVIE_60);
+  await expect(a.getByTestId("streaming")).toBeHidden();
+  await expect(b.getByTestId("remote-video")).toHaveCount(0);
+  await expect.poll(() => gap(a, b), { timeout: 8000 }).toBeLessThan(0.5);
+  expect((await video(b)).paused).toBe(false);
+});
 
 test("play, pause, seek and speed stay in sync both ways", async ({ browser }) => {
   const [a, b] = await connectedPair(browser);
@@ -86,7 +134,7 @@ test("drift is corrected automatically", async ({ browser }) => {
 
   // Knock B 3 seconds off behind the sync engine's back, like a long stall would.
   await b.evaluate(() => {
-    document.querySelector("video")!.currentTime += 3;
+    document.querySelector<HTMLVideoElement>("[data-testid=local-video]")!.currentTime += 3;
   });
   expect(await gap(a, b)).toBeGreaterThan(2);
 
@@ -124,6 +172,6 @@ test("SRT subtitles load and show", async ({ browser }) => {
   await a.getByTestId("subs-input").setInputFiles(SUBS_SRT);
   await expect(a.getByRole("button", { name: "CC on" })).toBeVisible();
   await expect
-    .poll(() => a.evaluate(() => document.querySelector("video")!.textTracks[0]?.cues?.length ?? 0))
+    .poll(() => a.evaluate(() => document.querySelector<HTMLVideoElement>("[data-testid=local-video]")!.textTracks[0]?.cues?.length ?? 0))
     .toBe(2);
 });

@@ -24,6 +24,7 @@ export interface Version {
 }
 
 export type SyncReason = "play" | "pause" | "seek" | "rate" | "reply";
+export type CommandAction = "play" | "pause" | "seek" | "rate";
 
 export interface FileInfo {
   name: string;
@@ -35,10 +36,16 @@ export type PeerMessage =
   | { t: "ping"; at: number } // `at` = sender's performance.now()
   | { t: "pong"; at: number } // echoes the ping's `at`, so the sender can compute round-trip time
   | { t: "nudge" } // "send a heart"
-  | { t: "state"; v: Version; s: PlaybackState; reason: SyncReason } // someone pressed a control
+  // Someone pressed a control. `requested` = done on the partner's behalf (see "cmd").
+  | { t: "state"; v: Version; s: PlaybackState; reason: SyncReason; requested?: boolean }
   | { t: "hb"; v: Version; s: PlaybackState } // heartbeat from the reference player
   | { t: "file"; file: FileInfo } // what I loaded (metadata only; the file never leaves the device)
-  | { t: "want-state" }; // "I just loaded my file: where are we?"
+  | { t: "want-state" } // "I just loaded my file: where are we?"
+  // Stream mode: I'm (no longer) sending my movie live. `id` = the MediaStream
+  // id the partner will see on the incoming tracks, to tell it from webcams.
+  | { t: "stream"; on: boolean; id: string }
+  // Stream mode: the viewer asks the person with the file to do something.
+  | { t: "cmd"; action: CommandAction; value?: number };
 
 export function compareVersions(a: Version, b: Version): number {
   if (a.seq !== b.seq) return a.seq - b.seq;
@@ -65,8 +72,17 @@ export function parsePeerMessage(raw: unknown): PeerMessage | null {
       return { t: "want-state" };
     case "state":
       return isVersion(msg.v) && isState(msg.s) && isReason(msg.reason)
-        ? { t: "state", v: msg.v, s: msg.s, reason: msg.reason }
+        ? { t: "state", v: msg.v, s: msg.s, reason: msg.reason, requested: msg.requested === true }
         : null;
+    case "stream":
+      return typeof msg.on === "boolean" && typeof msg.id === "string" ? { t: "stream", on: msg.on, id: msg.id } : null;
+    case "cmd":
+      if (msg.action === "play" || msg.action === "pause") return { t: "cmd", action: msg.action };
+      if (msg.action === "seek" && isNum(msg.value) && msg.value >= 0) return { t: "cmd", action: "seek", value: msg.value };
+      if (msg.action === "rate" && isNum(msg.value) && msg.value > 0 && msg.value <= 4) {
+        return { t: "cmd", action: "rate", value: msg.value };
+      }
+      return null;
     case "hb":
       return isVersion(msg.v) && isState(msg.s) ? { t: "hb", v: msg.v, s: msg.s } : null;
     case "file":
