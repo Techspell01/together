@@ -45,7 +45,10 @@ export type PeerMessage =
   // id the partner will see on the incoming tracks, to tell it from webcams.
   | { t: "stream"; on: boolean; id: string }
   // Stream mode: the viewer asks the person with the file to do something.
-  | { t: "cmd"; action: CommandAction; value?: number };
+  | { t: "cmd"; action: CommandAction; value?: number }
+  // Webcam/mic state, so the partner can show "camera off" instead of a black
+  // tile. `id` = the MediaStream id of our webcam tracks.
+  | { t: "av"; id: string; cam: boolean; mic: boolean };
 
 export function compareVersions(a: Version, b: Version): number {
   if (a.seq !== b.seq) return a.seq - b.seq;
@@ -83,6 +86,10 @@ export function parsePeerMessage(raw: unknown): PeerMessage | null {
         return { t: "cmd", action: "rate", value: msg.value };
       }
       return null;
+    case "av":
+      return typeof msg.id === "string" && typeof msg.cam === "boolean" && typeof msg.mic === "boolean"
+        ? { t: "av", id: msg.id, cam: msg.cam, mic: msg.mic }
+        : null;
     case "hb":
       return isVersion(msg.v) && isState(msg.s) ? { t: "hb", v: msg.v, s: msg.s } : null;
     case "file":

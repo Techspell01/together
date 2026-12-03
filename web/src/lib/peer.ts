@@ -32,12 +32,43 @@ export interface PeerSessionOptions {
   onChannelClose(): void;
   onConnectionState(state: RTCPeerConnectionState): void;
   /** A media track arrived from the partner, grouped in the stream they sent it in. */
-  onTrack(stream: MediaStream): void;
+  onTrack(stream: MediaStream, receiver: RTCRtpReceiver): void;
 }
 
-/** Upper bounds for the live movie stream; WebRTC adapts below these to the network. */
-const MOVIE_VIDEO_BITRATE = 6_000_000;
+/** How to send one kind of media. Bitrates are upper bounds; WebRTC adapts below them. */
+export interface SendProfile {
+  videoBitrate: number;
+  audioBitrate: number;
+  /**
+   * "motion": under pressure keep the frame rate and lower the resolution.
+   * "speech"/"music": tell the audio pipeline what it is carrying.
+   */
+  videoHint: string;
+  audioHint: string;
+}
+
 const MOVIE_AUDIO_BITRATE = 256_000;
+export const MOVIE_PROFILE: SendProfile = {
+  videoBitrate: 6_000_000,
+  audioBitrate: MOVIE_AUDIO_BITRATE,
+  videoHint: "motion",
+  audioHint: "music",
+};
+export const CAM_PROFILE: SendProfile = {
+  videoBitrate: 900_000, // a face tile doesn't need more
+  audioBitrate: 64_000,
+  videoHint: "motion",
+  audioHint: "speech",
+};
+
+export interface VideoStats {
+  width: number;
+  height: number;
+  fps: number;
+  kbps: number;
+  /** Sender only: what's holding quality back ("cpu", "bandwidth", or "none"). */
+  limitedBy?: string;
+}
 
 /**
  * WebRTC sends Opus audio in mono unless the *receiver* says it can take
@@ -61,8 +92,10 @@ export class PeerSession {
   private closed = false;
   /** Signals are handled strictly one at a time; see handleSignal. */
   private queue: Promise<void> = Promise.resolve();
-  /** The senders carrying our movie, by track kind ("video" / "audio"). */
-  private readonly movieSenders = new Map<string, RTCRtpSender>();
+  /** Our outgoing media slots, keyed "movie:video", "cam:audio", etc. */
+  private readonly transceivers = new Map<string, RTCRtpTransceiver>();
+  /** Previous byte counters, to turn cumulative stats into a bitrate. */
+  private readonly lastBytes = new Map<string, { bytes: number; at: number }>();
 
   constructor(private readonly opts: PeerSessionOptions) {
     const pc = new RTCPeerConnection({ iceServers: opts.iceServers });
@@ -105,38 +138,37 @@ export class PeerSession {
     pc.onconnectionstatechange = () => opts.onConnectionState(pc.connectionState);
 
     pc.ontrack = (ev) => {
-      if (ev.streams[0]) opts.onTrack(ev.streams[0]);
+      if (ev.streams[0]) opts.onTrack(ev.streams[0], ev.receiver);
     };
   }
 
   /**
-   * Start, change or stop sending the movie.
+   * Start, change or stop sending one "slot" of media: the movie, or our webcam.
    *
-   * The first time, addTransceiver() adds a video and an audio "slot" to the
+   * The first time, addTransceiver() adds a video and an audio slot to the
    * connection, which triggers one renegotiation (handled by
    * onnegotiationneeded above). After that, replaceTrack() swaps what flows
    * through those slots, or sends nothing (null), with no renegotiation, so
-   * changing the file or pausing the stream is instant.
+   * changing the file or turning the camera off is instant.
    *
    * `container` is a stable MediaStream whose id travels with the tracks, so
-   * the partner can tell "the movie" apart from webcams (Phase 3).
+   * the partner can tell the movie apart from the webcam.
    */
-  setOutgoingMovie(stream: MediaStream | null, container: MediaStream): void {
+  setOutgoing(slot: string, stream: MediaStream | null, container: MediaStream, profile: SendProfile): void {
     for (const kind of ["video", "audio"] as const) {
       const track = stream?.getTracks().find((t) => t.kind === kind && t.readyState === "live") ?? null;
-      // "motion": when bandwidth is short, keep the frame rate smooth and
-      // lower the resolution instead (right for film, unlike for slides).
-      if (track?.kind === "video") track.contentHint = "motion";
-      const sender = this.movieSenders.get(kind);
-      if (sender) {
-        sender.replaceTrack(track).catch((err) => console.warn("[peer] replaceTrack failed", err));
+      if (track) track.contentHint = kind === "video" ? profile.videoHint : profile.audioHint;
+      const key = `${slot}:${kind}`;
+      const existing = this.transceivers.get(key);
+      if (existing) {
+        existing.sender.replaceTrack(track).catch((err) => console.warn("[peer] replaceTrack failed", err));
       } else if (track) {
         const transceiver = this.pc.addTransceiver(track, {
           direction: "sendonly",
           streams: [container],
-          sendEncodings: [{ maxBitrate: kind === "video" ? MOVIE_VIDEO_BITRATE : MOVIE_AUDIO_BITRATE }],
+          sendEncodings: [{ maxBitrate: kind === "video" ? profile.videoBitrate : profile.audioBitrate }],
         });
-        this.movieSenders.set(kind, transceiver.sender);
+        this.transceivers.set(key, transceiver);
       }
     }
   }
@@ -179,13 +211,43 @@ export class PeerSession {
 
   /** Frames encoded so far for the outgoing movie video, to detect a stalled source. */
   async movieFramesEncoded(): Promise<number | undefined> {
-    const sender = this.movieSenders.get("video");
+    const sender = this.transceivers.get("movie:video")?.sender;
     if (!sender?.track) return undefined;
     let frames: number | undefined;
     (await sender.getStats()).forEach((s) => {
       if (s.type === "outbound-rtp") frames = (s as RTCOutboundRtpStreamStats).framesEncoded;
     });
     return frames;
+  }
+
+  /**
+   * Live quality of one video: either what we send in `slot`, or the
+   * incoming track with id `trackId`. Bitrate comes from the change in byte
+   * counters since the previous call.
+   */
+  async videoStats(target: { slot: string } | { trackId: string }): Promise<VideoStats | undefined> {
+    const sender = "slot" in target ? this.transceivers.get(`${target.slot}:video`)?.sender : undefined;
+    if ("slot" in target && !sender?.track) return undefined;
+    const report = sender ? await sender.getStats() : await this.pc.getStats();
+    let found: VideoStats | undefined;
+    report.forEach((s) => {
+      const r = s as Record<string, unknown>;
+      const outbound = sender && s.type === "outbound-rtp";
+      const inbound = !sender && s.type === "inbound-rtp" && "trackId" in target && r.trackIdentifier === target.trackId;
+      if (!outbound && !inbound) return;
+      const bytes = Number(outbound ? r.bytesSent : r.bytesReceived) || 0;
+      const prev = this.lastBytes.get(s.id);
+      this.lastBytes.set(s.id, { bytes, at: s.timestamp });
+      const kbps = prev && s.timestamp > prev.at ? ((bytes - prev.bytes) * 8) / (s.timestamp - prev.at) : 0;
+      found = {
+        width: Number(r.frameWidth) || 0,
+        height: Number(r.frameHeight) || 0,
+        fps: Math.round(Number(r.framesPerSecond) || 0),
+        kbps: Math.round(kbps),
+        limitedBy: outbound ? String(r.qualityLimitationReason ?? "none") : undefined,
+      };
+    });
+    return found;
   }
 
   close(): void {

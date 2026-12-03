@@ -4,9 +4,10 @@ A free, peer-to-peer watch-together app for couples. Two people join with a
 6-character room code, then watch in sync, see each other on webcam and talk.
 No accounts, no uploads, nothing stored.
 
-> **Status: Phase 2 of 6.** Rooms, the peer-to-peer connection and watching
+> **Status: Phase 3 of 6.** Webcams, mics and fullscreen cinema mode are in. Rooms, the peer-to-peer connection and watching
 > together work: one person picks a movie and the partner watches it live
 > (both can control it), or both load the same file for full-quality sync.
+> Screen share, TURN fallback and deployment come next.
 > Webcams, cinema mode, screen share and deployment come next.
 
 ## How it works
@@ -40,7 +41,9 @@ No accounts, no uploads, nothing stored.
 | `web/src/lib/room.ts` | Room state machine; React-free, rendered via `useRoom` |
 | `web/src/lib/sync.ts` | Playback sync engine: versions, leader heartbeat, drift correction |
 | `web/src/lib/subtitles.ts` | `.srt` to WebVTT conversion (plus Windows-1252 fallback) |
-| `web/src/components/Player.tsx` | Video player with custom controls |
+| `web/src/lib/call.ts` | Webcam + mic: permissions, mute/camera-off, partner state |
+| `web/src/components/Player.tsx` | Player: controls, cinema mode (fullscreen + auto-hide) |
+| `web/src/components/CamStrip.tsx` | The see-through webcam strip |
 | `worker/src/index.ts` | Signaling Worker + `Room` Durable Object |
 | `e2e/` | Playwright tests that simulate two (or three) people |
 
@@ -63,6 +66,25 @@ skip.
 full quality with no delay; only control messages cross the network. If the
 viewer loads the file ("I have this file too"), streaming stops and the app
 switches to this mode.
+
+### Webcams and cinema mode
+- Camera and mic start only when you click (no surprise permission prompt).
+  Echo cancellation, noise suppression and auto gain are on. Muting sends
+  silence and "camera off" sends black frames (`track.enabled = false`), so
+  turning them back on is instant. An `av` message tells the partner, so they
+  see "Camera off" rather than a black box.
+- **Cinema mode** fullscreens the whole stage `<div>` (video + webcam strip +
+  controls), not the `<video>`, so the webcams stay visible. Controls and
+  cursor fade out after 3s without movement while playing; subtitles move
+  up above the webcam strip.
+- Each media "slot" (movie, webcam) is its own pair of WebRTC transceivers,
+  identified by the MediaStream id they're sent in.
+- The viewer buffers the incoming movie for 0.4s (`jitterBufferTarget`),
+  trading a little delay (harmless for a movie) for fewer freezes. A live
+  quality line shows resolution, fps, bitrate and what limits them (CPU or
+  network).
+
+**Shortcuts:** Space/K play-pause · ←/→ 5s · J/L 10s · F fullscreen · M mic
 
 ### How sync mode keeps two players together
 
@@ -123,6 +145,14 @@ npx playwright test --ui               # step through tests interactively
 - **Streaming needs Chrome or Edge on the host's side** (`captureStream`). The
   viewer can use any browser. In stream mode subtitles show only for the host,
   because they're drawn over the video rather than captured into it.
+- **Use headphones.** Echo cancellation removes your partner's voice from
+  your mic, but not the movie playing from your speakers, so without
+  headphones they hear the movie twice. The app shows a tip.
+- **iPhone Safari** can't fullscreen a `<div>`; cinema mode fills the browser
+  window instead.
+- **Testing on one computer** makes stream quality look worse than it is: the
+  same CPU decodes, re-encodes and decodes again, and WebRTC lowers the
+  resolution to keep the picture smooth (the quality line says "limited by CPU").
 - **Video formats** are whatever the browser can decode. MP4 (H.264/AAC)
   and WebM play everywhere; MKV plays in Chrome/Edge only if its codecs are
   supported. HEVC/AC3/DTS often aren't, and the app says so.

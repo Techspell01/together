@@ -13,7 +13,8 @@
  */
 import { randomId, rememberRoom, tabPeerId } from "./ids";
 import { getIceServers } from "./iceServers";
-import { PeerSession, type RouteKind } from "./peer";
+import { CAM_PROFILE, MOVIE_PROFILE, PeerSession, type RouteKind, type VideoStats } from "./peer";
+import { CallEngine } from "./call";
 import type { PeerMessage } from "./protocol";
 import { generateRoomCode } from "./roomCode";
 import { SyncEngine } from "./sync";
@@ -37,6 +38,8 @@ export interface RoomSnapshot {
   partnerLeft: boolean;
   rttMs?: number;
   route?: RouteKind;
+  /** Live quality of the movie stream we send ("out") or watch ("in"). */
+  movieStats?: VideoStats & { direction: "out" | "in" };
   /** Hearts received; the UI animates whenever this changes. */
   nudges: number;
 }
@@ -66,6 +69,9 @@ export class RoomConnection {
    * so the partner can tell the movie apart from webcam tracks.
    */
   private readonly movieContainer = new MediaStream();
+  private readonly camContainer = new MediaStream();
+  /** Our webcam/mic and the partner's (Phase 3). */
+  readonly call: CallEngine;
 
   /** Make a brand-new room with a fresh random code. */
   static create(factory = defaultFactory): RoomConnection {
@@ -88,8 +94,13 @@ export class RoomConnection {
       send: (msg) => this.session?.send(msg) ?? false,
       oneWayS: () => (this.rttSmoothMs ?? 0) / 2000,
       movieStreamId: this.movieContainer.id,
-      setOutgoingMovie: (stream) => this.session?.setOutgoingMovie(stream, this.movieContainer),
+      setOutgoingMovie: (stream) => this.session?.setOutgoing("movie", stream, this.movieContainer, MOVIE_PROFILE),
       movieFramesEncoded: async () => this.session?.movieFramesEncoded(),
+    });
+    this.call = new CallEngine({
+      send: (msg) => this.session?.send(msg) ?? false,
+      camStreamId: this.camContainer.id,
+      setOutgoingCam: (stream) => this.session?.setOutgoing("cam", stream, this.camContainer, CAM_PROFILE),
     });
     this.connectSignaling();
   }
@@ -110,6 +121,7 @@ export class RoomConnection {
     this.left = true;
     this.endSession();
     this.sync.destroy();
+    this.call.destroy();
     this.signaling?.close();
     this.signaling = null;
     rememberRoom(null);
@@ -179,11 +191,15 @@ export class RoomConnection {
       iceServers: getIceServers(),
       sendSignal: (data) => this.signaling?.send(data),
       onMessage: (msg) => this.onPeerMessage(msg),
-      onTrack: (stream) => this.sync.addRemoteStream(stream),
+      onTrack: (stream, receiver) => {
+        this.sync.addRemoteStream(stream, receiver);
+        this.call.addRemoteStream(stream);
+      },
       onChannelOpen: () => {
         this.set({ status: "connected" });
         this.startTimers();
         this.sync.onPeerConnected();
+        this.call.onPeerConnected();
       },
       onChannelClose: () => {
         if (this.session !== session) return;
@@ -212,6 +228,8 @@ export class RoomConnection {
     this.remote = null;
     this.rttSmoothMs = undefined;
     this.sync.onPeerDisconnected();
+    this.call.onPeerDisconnected();
+    if (this.snapshot.movieStats) this.set({ movieStats: undefined });
   }
 
   private startTimers(): void {
@@ -221,9 +239,26 @@ export class RoomConnection {
       const r = await this.session?.getRoute();
       if (r && r !== this.snapshot.route) this.set({ route: r });
     };
+    const quality = async () => {
+      const sync = this.sync.getSnapshot();
+      const incoming = sync.partnerMovie?.getVideoTracks()[0];
+      let movieStats: RoomSnapshot["movieStats"];
+      if (sync.streamingOut) {
+        const s = await this.session?.videoStats({ slot: "movie" });
+        if (s) movieStats = { ...s, direction: "out" };
+      } else if (incoming) {
+        const s = await this.session?.videoStats({ trackId: incoming.id });
+        if (s) movieStats = { ...s, direction: "in" };
+      }
+      this.set({ movieStats });
+    };
     ping();
     void route();
-    this.timers = [setInterval(ping, PING_INTERVAL_MS), setInterval(route, ROUTE_REFRESH_MS)];
+    this.timers = [
+      setInterval(ping, PING_INTERVAL_MS),
+      setInterval(route, ROUTE_REFRESH_MS),
+      setInterval(() => void quality(), PING_INTERVAL_MS),
+    ];
   }
 
   private onPeerMessage(msg: PeerMessage): void {
@@ -241,6 +276,9 @@ export class RoomConnection {
       }
       case "nudge":
         this.set({ nudges: this.snapshot.nudges + 1 });
+        break;
+      case "av":
+        this.call.handle(msg);
         break;
       default:
         this.sync.handle(msg); // playback sync messages

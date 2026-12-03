@@ -255,3 +255,69 @@ button, input { font: inherit; color: inherit; }
 }
 
 .live-badge { color: var(--bad); font-weight: 600; letter-spacing: 0.02em; }
+
+/* ---------- phase 3: controls row, cinema mode, webcams ---------- */
+.controls-spacer { flex: 1; }
+.ctl { display: inline-flex; align-items: center; justify-content: center; color: var(--text); }
+.ctl-off { background: rgba(255, 107, 129, 0.85); color: #1a0f0c; }
+.ctl-off:hover { background: var(--bad); }
+.movie-volume { display: inline-flex; align-items: center; gap: 6px; color: #ddd; flex: none; }
+.limited { color: var(--warn); }
+.banner-tip { background: var(--bg-elev); border: 1px solid var(--line); color: var(--muted); }
+
+/* Auto-hide: controls fade out and the cursor disappears while watching. */
+.controls { transition: opacity 0.35s ease; }
+.stage[data-idle="true"] { cursor: none; }
+/* Still clickable while invisible: any touch or click also wakes them. */
+.stage[data-idle="true"] .controls { opacity: 0; }
+
+/* Fullscreen fills the screen; the fake version (iPhone) fills the window. */
+.stage:fullscreen, .stage.fake-fullscreen {
+  width: 100vw; height: 100vh; max-height: none; aspect-ratio: auto;
+  border: none; border-radius: 0; box-shadow: none;
+}
+.stage.fake-fullscreen { position: fixed; inset: 0; z-index: 1000; }
+
+.cam-strip {
+  position: absolute; left: 50%; bottom: 70px; transform: translateX(-50%);
+  display: flex; gap: 10px; align-items: flex-end;
+  padding: 8px; border-radius: 16px;
+  background: rgba(10, 8, 12, 0.38);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: bottom 0.35s ease;
+  z-index: 2;
+}
+.stage[data-idle="true"] .cam-strip { bottom: 14px; }
+.cam-partner { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.cam-tile {
+  position: relative;
+  width: clamp(120px, 15vw, 240px);
+  aspect-ratio: 16 / 9;
+  border-radius: 10px; overflow: hidden;
+  background: #111;
+}
+.cam-tile video { width: 100%; height: 100%; object-fit: cover; display: block; }
+.cam-tile video.mirrored { transform: scaleX(-1); }
+.cam-off {
+  position: absolute; inset: 0;
+  display: flex; align-items: center; justify-content: center; text-align: center;
+  padding: 6px; font-size: 0.75rem; color: var(--muted);
+  background: radial-gradient(circle at center, var(--bg-elev-2), #0b090d);
+}
+.cam-off .btn { font-size: 0.75rem; padding: 6px 10px; white-space: normal; }
+.cam-label {
+  position: absolute; left: 6px; bottom: 5px;
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 0.7rem; padding: 2px 7px; border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+}
+.cam-muted { color: var(--bad); display: inline-flex; }
+.cam-muted svg { width: 12px; height: 12px; }
+.voice-volume { width: 100px; accent-color: var(--ok); }
+
+@media (max-width: 600px) {
+  .cam-strip { bottom: 58px; padding: 5px; gap: 6px; }
+  .cam-tile { width: 96px; }
+  .movie-volume { display: none; }
+}

@@ -120,6 +120,13 @@ export interface SyncEngineOptions {
 
 /** How often to check that movie frames are really going out. */
 const FLOW_CHECK_MS = 1500;
+/**
+ * Viewer side: how much incoming movie to buffer before showing it. Live
+ * calls keep this near zero for snappy conversation, but a movie has no
+ * conversation riding on it, so a bigger buffer buys smoothness: brief network
+ * hiccups get absorbed instead of turning into freezes or blur.
+ */
+const MOVIE_BUFFER_MS = 400;
 
 type CapturableVideo = HTMLVideoElement & {
   captureStream?(): MediaStream;
@@ -135,6 +142,7 @@ export class SyncEngine extends Store<SyncSnapshot> {
   private captured: MediaStream | null = null;
   private partnerStream: { on: boolean; id: string } = { on: false, id: "" };
   private readonly remoteStreams = new Map<string, MediaStream>();
+  private readonly remoteReceivers = new Map<string, RTCRtpReceiver[]>();
   /** Canvas fallback for the outgoing video (see startRelay). */
   private relay: { track: MediaStreamTrack; stop(): void } | null = null;
   private flow = { last: -1, stalls: 0 };
@@ -179,6 +187,7 @@ export class SyncEngine extends Store<SyncSnapshot> {
     this.stopNudge();
     this.partnerStream = { on: false, id: "" };
     this.remoteStreams.clear();
+    this.remoteReceivers.clear();
     this.set({
       partnerConnected: false,
       partner: undefined,
@@ -190,9 +199,10 @@ export class SyncEngine extends Store<SyncSnapshot> {
     this.updateStreaming();
   }
 
-  /** A media stream arrived from the partner (movie, or later a webcam). */
-  addRemoteStream(stream: MediaStream): void {
+  /** A media track arrived from the partner (movie or webcam; we keep the movie). */
+  addRemoteStream(stream: MediaStream, receiver: RTCRtpReceiver): void {
     this.remoteStreams.set(stream.id, stream);
+    this.remoteReceivers.set(stream.id, [...(this.remoteReceivers.get(stream.id) ?? []), receiver]);
     this.refreshPartnerMovie();
   }
 
@@ -518,6 +528,10 @@ export class SyncEngine extends Store<SyncSnapshot> {
 
   private refreshPartnerMovie(): void {
     const stream = this.partnerStream.on ? this.remoteStreams.get(this.partnerStream.id) : undefined;
+    // Same buffer on audio and video keeps them lip-synced.
+    for (const r of stream ? (this.remoteReceivers.get(stream.id) ?? []) : []) {
+      (r as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = MOVIE_BUFFER_MS;
+    }
     if (stream !== this.state.partnerMovie) this.set({ partnerMovie: stream, ...(stream ? {} : { mirror: undefined }) });
   }
 

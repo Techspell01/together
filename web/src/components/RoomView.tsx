@@ -115,7 +115,7 @@ export function RoomView({ room, onLeave }: Props) {
       )}
 
       {inRoom ? (
-        <Player engine={room.sync} />
+        <Player engine={room.sync} call={room.call} />
       ) : (
         s.status === "error" && (
           <section className="card room-card">
@@ -132,6 +132,21 @@ export function RoomView({ room, onLeave }: Props) {
           <span>
             Route <b data-testid="route">{s.route ? ROUTE_TEXT[s.route] : "checking…"}</b>
           </span>
+          {s.movieStats && s.movieStats.width > 0 && (
+            <span data-testid="movie-stats">
+              Movie {s.movieStats.direction === "out" ? "sending" : "receiving"}{" "}
+              <b>
+                {s.movieStats.width}×{s.movieStats.height} · {s.movieStats.fps} fps ·{" "}
+                {(s.movieStats.kbps / 1000).toFixed(1)} Mbps
+              </b>
+              {s.movieStats.limitedBy && s.movieStats.limitedBy !== "none" && (
+                <span className="limited">
+                  {" "}
+                  · limited by {s.movieStats.limitedBy === "cpu" ? "CPU (this computer is busy)" : "network speed"}
+                </span>
+              )}
+            </span>
+          )}
         </footer>
       )}
 

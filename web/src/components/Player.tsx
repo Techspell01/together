@@ -1,14 +1,20 @@
 import { useEffect, useRef, useState, type DragEvent } from "react";
+import type { CallEngine } from "../lib/call";
 import { formatTime } from "../lib/format";
 import { useStore } from "../lib/store";
 import { subtitleFileToUrl } from "../lib/subtitles";
 import type { SyncEngine } from "../lib/sync";
+import { CamStrip } from "./CamStrip";
+import { CamIcon, FullscreenIcon, MicIcon, PeopleIcon, VolumeIcon } from "./icons";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 const VIDEO_ACCEPT = "video/*,.mkv,.mp4,.webm,.mov,.m4v";
+const IDLE_MS = 3000;
+const TIP_KEY = "together:headphones-tip";
 
 interface Props {
   engine: SyncEngine;
+  call: CallEngine;
 }
 
 /** Mirror the bits of <video> state the controls display. */
@@ -36,8 +42,88 @@ function useTicker(active: boolean): void {
   }, [active]);
 }
 
-export function Player({ engine }: Props) {
+/**
+ * Cinema mode. We fullscreen the whole stage <div> (video + webcams +
+ * controls), not the <video> itself: a fullscreened <video> shows only the
+ * browser's own controls and hides everything else on the page.
+ * iPhone Safari can't fullscreen a <div>, so there we fake it with CSS.
+ */
+function useFullscreen(stage: HTMLElement | null) {
+  const [real, setReal] = useState(false);
+  const [fake, setFake] = useState(false);
+
+  useEffect(() => {
+    const onChange = () => setReal(document.fullscreenElement !== null && document.fullscreenElement === stage);
+    document.addEventListener("fullscreenchange", onChange);
+    return () => document.removeEventListener("fullscreenchange", onChange);
+  }, [stage]);
+
+  useEffect(() => {
+    if (!fake) return;
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setFake(false);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [fake]);
+
+  const toggle = async () => {
+    if (document.fullscreenElement) return void document.exitFullscreen();
+    if (fake) return setFake(false);
+    if (stage && document.fullscreenEnabled) {
+      try {
+        await stage.requestFullscreen({ navigationUI: "hide" });
+        // Phones: turn sideways for the movie. Unsupported on most desktops; ignore.
+        const orientation = screen.orientation as ScreenOrientation & { lock?(o: string): Promise<void> };
+        orientation.lock?.("landscape").catch(() => {});
+        return;
+      } catch {
+        /* fall through to the CSS version */
+      }
+    }
+    setFake(true);
+  };
+
+  return { active: real || fake, fake, toggle };
+}
+
+/** True after `ms` without mouse/keyboard activity, while `enabled`. */
+function useIdle(target: HTMLElement | null, enabled: boolean, ms: number): boolean {
+  const [idle, setIdle] = useState(false);
+  useEffect(() => {
+    if (!target || !enabled) {
+      setIdle(false);
+      return;
+    }
+    let timer: ReturnType<typeof setTimeout>;
+    const wake = () => {
+      setIdle(false);
+      clearTimeout(timer);
+      timer = setTimeout(() => setIdle(true), ms);
+    };
+    wake();
+    target.addEventListener("pointermove", wake);
+    target.addEventListener("pointerdown", wake);
+    window.addEventListener("keydown", wake);
+    return () => {
+      clearTimeout(timer);
+      target.removeEventListener("pointermove", wake);
+      target.removeEventListener("pointerdown", wake);
+      window.removeEventListener("keydown", wake);
+    };
+  }, [target, enabled, ms]);
+  return idle;
+}
+
+function readTipDismissed(): boolean {
+  try {
+    return localStorage.getItem(TIP_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function Player({ engine, call }: Props) {
   const sync = useStore(engine);
+  const av = useStore(call);
   const [file, setFile] = useState<File | null>(null);
   const [src, setSrc] = useState<string>();
   const [subs, setSubs] = useState<string>();
@@ -45,7 +131,10 @@ export function Player({ engine }: Props) {
   const [error, setError] = useState<string>();
   const [scrub, setScrub] = useState<number | null>(null);
   const [volume, setVolume] = useState(1);
+  const [showCams, setShowCams] = useState(true);
+  const [tipDismissed, setTipDismissed] = useState(readTipDismissed);
   // Callback refs (via useState) so effects re-run when the element mounts.
+  const [stage, setStage] = useState<HTMLDivElement | null>(null);
   const [video, setVideo] = useState<HTMLVideoElement | null>(null);
   const [remoteVideo, setRemoteVideo] = useState<HTMLVideoElement | null>(null);
   const [remoteBlocked, setRemoteBlocked] = useState(false);
@@ -53,15 +142,21 @@ export function Player({ engine }: Props) {
   const fileInput = useRef<HTMLInputElement>(null);
   const subsInput = useRef<HTMLInputElement>(null);
   const m = useMediaState(video);
+  const fullscreen = useFullscreen(stage);
 
   /** Watching the partner's live stream instead of our own file. */
   const viewing = !src && sync.partnerMovie !== undefined;
+  const hasMovie = Boolean(src) || viewing;
   useTicker(viewing && sync.mirror?.s.paused === false);
 
   // What the controls show: our own <video>, or (viewing) the host's reported state.
   const view = viewing
     ? { time: engine.position(), duration: sync.partner?.duration ?? 0, paused: sync.mirror?.s.paused ?? true }
     : m;
+
+  // Hide controls and cursor while the movie plays and nobody touches anything.
+  const idle = useIdle(stage, hasMovie && !view.paused, IDLE_MS);
+  const stripVisible = showCams && (av.local !== undefined || sync.partnerConnected);
 
   // A blob: URL lets the <video> read the file straight from disk. Nothing is uploaded.
   useEffect(() => {
@@ -95,10 +190,21 @@ export function Player({ engine }: Props) {
     if (remoteVideo) remoteVideo.volume = volume;
   }, [video, remoteVideo, volume]);
 
+  // Subtitles: on/off, and lifted above the webcam strip so faces don't cover them.
   useEffect(() => {
     const track = video?.textTracks[0];
-    if (track) track.mode = subsOn ? "showing" : "hidden";
-  }, [video, subs, subsOn]);
+    if (!track) return;
+    track.mode = subsOn ? "showing" : "hidden";
+    const place = () => {
+      for (const cue of Array.from(track.activeCues ?? [])) {
+        // Negative line numbers count up from the bottom of the video.
+        (cue as VTTCue).line = stripVisible ? -6 : "auto";
+      }
+    };
+    place();
+    track.addEventListener("cuechange", place);
+    return () => track.removeEventListener("cuechange", place);
+  }, [video, subs, subsOn, stripVisible]);
 
   // Commit a seek when the slider is released (the native `change` event),
   // not on every pixel of dragging, which would flood the partner with seeks.
@@ -114,22 +220,24 @@ export function Player({ engine }: Props) {
   }, [engine, src, viewing]);
 
   // Keyboard shortcuts, unless the user is typing or focused on a control.
-  const hasMovie = Boolean(src) || viewing;
   useEffect(() => {
-    if (!hasMovie) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, select, textarea, button")) return;
-      if (e.key === " " || e.key === "k") engine.toggle();
-      else if (e.key === "ArrowLeft") engine.seekBy(-5);
-      else if (e.key === "ArrowRight") engine.seekBy(5);
-      else if (e.key === "j") engine.seekBy(-10);
-      else if (e.key === "l") engine.seekBy(10);
+      const key = e.key.toLowerCase();
+      if (key === "f") void fullscreen.toggle();
+      else if (key === "m") call.toggleMic();
+      else if (!hasMovie) return;
+      else if (key === " " || key === "k") engine.toggle();
+      else if (key === "arrowleft") engine.seekBy(-5);
+      else if (key === "arrowright") engine.seekBy(5);
+      else if (key === "j") engine.seekBy(-10);
+      else if (key === "l") engine.seekBy(10);
       else return;
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [engine, hasMovie]);
+  }, [engine, call, hasMovie, fullscreen]);
 
   const pickFile = (f: File | undefined) => f && setFile(f);
   const onDrop = (e: DragEvent) => {
@@ -141,6 +249,14 @@ export function Player({ engine }: Props) {
     setSubs(await subtitleFileToUrl(f));
     setSubsOn(true);
   };
+  const dismissTip = () => {
+    setTipDismissed(true);
+    try {
+      localStorage.setItem(TIP_KEY, "1");
+    } catch {
+      /* private mode: tip just comes back next time */
+    }
+  };
 
   let partnerLine: string | null = null;
   if (viewing) partnerLine = `Watching "${sync.partner?.name ?? "your partner's movie"}" live from your partner.`;
@@ -148,6 +264,8 @@ export function Player({ engine }: Props) {
   else if (sync.partnerConnected && sync.partner) {
     partnerLine = `Partner's file: ${sync.partner.name} (${formatTime(sync.partner.duration)})`;
   }
+
+  const stageClass = ["stage", fullscreen.active && "cinema", fullscreen.fake && "fake-fullscreen"].filter(Boolean).join(" ");
 
   return (
     <section className="player">
@@ -175,7 +293,14 @@ export function Player({ engine }: Props) {
         </p>
       )}
 
-      <div className="stage" onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
+      <div
+        ref={setStage}
+        className={stageClass}
+        data-testid="stage"
+        data-idle={idle}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={onDrop}
+      >
         {src ? (
           // Distinct `key`s: without them React would reuse the same <video>
           // element when switching between the stream and our own file, and
@@ -237,67 +362,125 @@ export function Player({ engine }: Props) {
           </div>
         )}
 
-        {hasMovie && (
-          <div className="controls">
-            <button
-              className="ctl"
-              aria-label={view.paused ? "Play" : "Pause"}
-              onClick={() => (view.paused ? engine.play() : engine.pause())}
-            >
-              {view.paused ? "▶" : "❚❚"}
-            </button>
-            <span className="time">{formatTime(scrub ?? view.time)}</span>
-            <input
-              ref={seekRef}
-              className="seek"
-              type="range"
-              aria-label="Seek"
-              min={0}
-              max={view.duration || 0}
-              step={0.1}
-              value={scrub ?? Math.min(view.time, view.duration || 0)}
-              onChange={(e) => setScrub(Number(e.target.value))}
-            />
-            <span className="time">{formatTime(view.duration)}</span>
-            <select
-              className="ctl-select"
-              aria-label="Playback speed"
-              value={sync.rate}
-              onChange={(e) => engine.setRate(Number(e.target.value))}
-            >
-              {SPEEDS.map((r) => (
-                <option key={r} value={r}>
-                  {r}×
-                </option>
-              ))}
-            </select>
-            <input
-              className="volume"
-              type="range"
-              aria-label="Volume"
-              min={0}
-              max={1}
-              step={0.05}
-              value={volume}
-              onChange={(e) => setVolume(Number(e.target.value))}
-            />
-            {/* Subtitles are drawn on top of the local <video> and aren't part of
-                the captured stream, so in stream mode only the host has them. */}
-            {!viewing &&
-              (subs ? (
-                <button className="ctl ctl-text" aria-pressed={subsOn} onClick={() => setSubsOn(!subsOn)}>
-                  CC {subsOn ? "on" : "off"}
-                </button>
-              ) : (
-                <button className="ctl ctl-text" onClick={() => subsInput.current?.click()}>
-                  + Subtitles
-                </button>
-              ))}
-          </div>
-        )}
+        {stripVisible && <CamStrip call={call} partnerPresent={sync.partnerConnected} />}
+
+        <div className="controls">
+          {hasMovie && (
+            <>
+              <button
+                className="ctl"
+                aria-label={view.paused ? "Play" : "Pause"}
+                onClick={() => (view.paused ? engine.play() : engine.pause())}
+              >
+                {view.paused ? "▶" : "❚❚"}
+              </button>
+              <span className="time">{formatTime(scrub ?? view.time)}</span>
+              <input
+                ref={seekRef}
+                className="seek"
+                type="range"
+                aria-label="Seek"
+                min={0}
+                max={view.duration || 0}
+                step={0.1}
+                value={scrub ?? Math.min(view.time, view.duration || 0)}
+                onChange={(e) => setScrub(Number(e.target.value))}
+              />
+              <span className="time">{formatTime(view.duration)}</span>
+              <select
+                className="ctl-select"
+                aria-label="Playback speed"
+                value={sync.rate}
+                onChange={(e) => engine.setRate(Number(e.target.value))}
+              >
+                {SPEEDS.map((r) => (
+                  <option key={r} value={r}>
+                    {r}×
+                  </option>
+                ))}
+              </select>
+              {/* Turn the movie down while you talk; your partner's voice has its own slider. */}
+              <label className="movie-volume" title="Movie volume">
+                <VolumeIcon />
+                <input
+                  className="volume"
+                  type="range"
+                  aria-label="Movie volume"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={volume}
+                  onChange={(e) => setVolume(Number(e.target.value))}
+                />
+              </label>
+              {/* Subtitles are drawn on top of the local <video> and aren't part of
+                  the captured stream, so in stream mode only the host has them. */}
+              {!viewing &&
+                (subs ? (
+                  <button className="ctl ctl-text" aria-pressed={subsOn} onClick={() => setSubsOn(!subsOn)}>
+                    CC {subsOn ? "on" : "off"}
+                  </button>
+                ) : (
+                  <button className="ctl ctl-text" onClick={() => subsInput.current?.click()}>
+                    + Subtitles
+                  </button>
+                ))}
+            </>
+          )}
+          <span className="controls-spacer" />
+          <button
+            className={`ctl ${av.local && !av.micOn ? "ctl-off" : ""}`}
+            aria-label={av.local ? (av.micOn ? "Mute mic" : "Unmute mic") : "Turn on mic"}
+            title="Mic (M)"
+            onClick={() => call.toggleMic()}
+          >
+            <MicIcon off={!av.micOn} />
+          </button>
+          <button
+            className={`ctl ${av.local && !av.camOn ? "ctl-off" : ""}`}
+            aria-label={av.local ? (av.camOn ? "Turn camera off" : "Turn camera on") : "Turn on camera"}
+            title="Camera"
+            onClick={() => call.toggleCam()}
+          >
+            <CamIcon off={!av.camOn} />
+          </button>
+          <button
+            className="ctl"
+            aria-label={showCams ? "Hide webcams" : "Show webcams"}
+            title={showCams ? "Hide webcams" : "Show webcams"}
+            onClick={() => setShowCams(!showCams)}
+          >
+            <PeopleIcon off={!showCams} />
+          </button>
+          <button
+            className="ctl"
+            aria-label={fullscreen.active ? "Exit fullscreen" : "Enter fullscreen"}
+            title="Fullscreen (F)"
+            onClick={() => void fullscreen.toggle()}
+          >
+            <FullscreenIcon exit={fullscreen.active} />
+          </button>
+        </div>
       </div>
 
       {error && <p className="banner banner-bad">{error}</p>}
+      {av.error && (
+        <p className="banner banner-bad" data-testid="call-error">
+          {av.error}{" "}
+          <button className="btn btn-ghost btn-sm" onClick={() => call.dismissError()}>
+            OK
+          </button>
+        </p>
+      )}
+      {av.partial && <p className="banner banner-warn">{av.partial}</p>}
+      {av.local && av.micOn && !tipDismissed && (
+        <p className="banner banner-tip" data-testid="headphones-tip">
+          🎧 Use headphones: otherwise your mic picks up the movie and your partner hears it twice.{" "}
+          <button className="btn btn-ghost btn-sm" onClick={dismissTip}>
+            Got it
+          </button>
+        </p>
+      )}
 
       <div className="player-meta">
         {sync.streamingOut && (
