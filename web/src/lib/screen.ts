@@ -12,6 +12,7 @@
  */
 import type { PeerMessage } from "./protocol";
 import { Store } from "./store";
+import { BUFFER_NEAR_MS } from "./buffer";
 
 export type Surface = "browser" | "window" | "monitor";
 
@@ -36,8 +37,6 @@ export interface ScreenShareOptions {
   setOutgoing(stream: MediaStream | null): void;
 }
 
-/** Same reasoning as the movie: a bigger buffer for smooth playback. */
-const SCREEN_BUFFER_MS = 400;
 
 /**
  * Chrome/Edge-only hints; other browsers ignore unknown options.
@@ -62,6 +61,8 @@ export class ScreenShare extends Store<ScreenSnapshot> {
   private partner = { on: false, id: "" };
   private readonly remoteStreams = new Map<string, MediaStream>();
   private readonly remoteReceivers = new Map<string, RTCRtpReceiver[]>();
+  /** Same as the movie: hold some of the partner's share in reserve (see buffer.ts). */
+  private bufferMs = BUFFER_NEAR_MS;
 
   constructor(private readonly opts: ScreenShareOptions) {
     super({
@@ -140,6 +141,12 @@ export class ScreenShare extends Store<ScreenSnapshot> {
     this.refreshPartner();
   }
 
+  setStreamBuffer(ms: number): void {
+    if (ms === this.bufferMs) return;
+    this.bufferMs = ms;
+    this.refreshPartner();
+  }
+
   destroy(): void {
     this.state.sharing?.getTracks().forEach((t) => t.stop());
   }
@@ -149,7 +156,7 @@ export class ScreenShare extends Store<ScreenSnapshot> {
   private refreshPartner(): void {
     const stream = this.partner.on ? this.remoteStreams.get(this.partner.id) : undefined;
     for (const r of stream ? (this.remoteReceivers.get(stream.id) ?? []) : []) {
-      (r as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = SCREEN_BUFFER_MS;
+      (r as RTCRtpReceiver & { jitterBufferTarget?: number }).jitterBufferTarget = this.bufferMs;
     }
     if (stream !== this.state.partnerScreen) this.set({ partnerScreen: stream });
   }

@@ -21,6 +21,7 @@
  */
 import { randomId, rememberRoom, tabPeerId } from "./ids";
 import { forceRelay, getIceServers, hasTurn } from "./iceServers";
+import { streamBufferMs } from "./buffer";
 import { classifyRelayErrors, loadMyRelay, toIceServer, type RelayProblem } from "./myRelay";
 import { CAM_PROFILE, MOVIE_PROFILE, PeerSession, SCREEN_PROFILE, type RouteKind, type VideoStats } from "./peer";
 import { ScreenShare } from "./screen";
@@ -64,6 +65,8 @@ export interface RoomSnapshot {
   ownRelay: boolean;
   /** A relay refused us: wrong login, or out of free data. */
   relayIssue?: RelayProblem;
+  /** Reserve held for the partner's movie/screen (bigger on long routes). */
+  streamBufferMs: number;
 }
 
 const PING_INTERVAL_MS = 2000;
@@ -137,6 +140,7 @@ export class RoomConnection {
       attempt: 1,
       unstable: false,
       ownRelay: loadMyRelay() !== null,
+      streamBufferMs: streamBufferMs(undefined, undefined),
     };
     this.sync = new SyncEngine({
       me: this.self.peerId,
@@ -212,7 +216,7 @@ export class RoomConnection {
     const lines = [
       `Together diagnostics — ${new Date().toISOString()}`,
       `browser: ${navigator.userAgent}`,
-      `room: status=${s.status} signaling=${s.signaling} attempt=${s.attempt} unstable=${s.unstable} turn=${s.turn} relayOnly=${s.relayOnly} ownRelay=${s.ownRelay} relayIssue=${s.relayIssue ?? "-"}`,
+      `room: status=${s.status} signaling=${s.signaling} attempt=${s.attempt} unstable=${s.unstable} turn=${s.turn} relayOnly=${s.relayOnly} ownRelay=${s.ownRelay} relayIssue=${s.relayIssue ?? "-"} streamBufferMs=${s.streamBufferMs}`,
       `partner present: ${this.remote ? "yes" : "no"}  rtt: ${s.rttMs ?? "-"} ms`,
       peer ? `peer: ${JSON.stringify(peer)}` : "peer: (no connection object)",
       `movie: local=${sync.local ? "loaded" : "none"} partnerFile=${sync.partner ? "yes" : "no"} streamingOut=${sync.streamingOut} watchingPartner=${Boolean(sync.partnerMovie)}`,
@@ -396,6 +400,15 @@ export class RoomConnection {
     }
   }
 
+  /** Bigger reserve for the partner's movie on long or relayed routes (buffer.ts). */
+  private adaptStreamBuffer(): void {
+    const ms = streamBufferMs(this.snapshot.route, this.snapshot.rttMs);
+    if (ms === this.snapshot.streamBufferMs) return;
+    this.set({ streamBufferMs: ms });
+    this.sync.setStreamBuffer(ms);
+    this.screen.setStreamBuffer(ms);
+  }
+
   private partnerGone(): void {
     this.endSession();
     this.set({ status: "waiting", partnerLeft: true, rttMs: undefined, route: undefined });
@@ -422,6 +435,7 @@ export class RoomConnection {
       const r = await this.session?.getRoute();
       if (!r) return;
       if (r !== this.snapshot.route) this.set({ route: r });
+      this.adaptStreamBuffer();
     };
     const quality = async () => {
       const sync = this.sync.getSnapshot();
@@ -458,6 +472,7 @@ export class RoomConnection {
         // Exponential moving average: one slow ping shouldn't jerk the sync.
         this.rttSmoothMs = this.rttSmoothMs === undefined ? sample : 0.8 * this.rttSmoothMs + 0.2 * sample;
         this.set({ rttMs: Math.round(this.rttSmoothMs) });
+        this.adaptStreamBuffer();
         break;
       }
       case "nudge":

@@ -323,6 +323,10 @@ export class PeerSession {
       dataChannel: this.channel.readyState,
       polite: this.opts.polite,
       relayOnly: this.opts.iceTransportPolicy === "relay",
+      // Reserve (ms) the browser really holds for each incoming track.
+      receiveBuffers: pc
+        .getReceivers()
+        .map((r) => `${r.track.kind}:${(r as RTCRtpReceiver & { jitterBufferTarget?: number | null }).jitterBufferTarget ?? "auto"}`),
       // The ceiling each outgoing stream really has right now, e.g. "movie:video": 8000000.
       maxBitrates: Object.fromEntries(
         [...this.transceivers].map(([key, t]) => [key, t.sender.getParameters().encodings?.[0]?.maxBitrate ?? null]),

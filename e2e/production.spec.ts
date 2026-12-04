@@ -100,4 +100,11 @@ test("live site: works through the TURN relay when a direct path is impossible",
   await expect(a.getByTestId("diagnostics")).toContainText('"movie:video":8000000', { timeout: 15_000 });
   await expect(a.getByTestId("diagnostics")).toContainText('"cam:video":1500000');
   await expect(b.getByTestId("relay-tip")).toContainText("full quality");
+
+  // On a relay the viewer holds ~1s of movie in reserve, so long-distance
+  // hiccups don't freeze the picture (webcams stay unbuffered for talking).
+  await b.getByText("Connection details").click();
+  await expect(b.getByTestId("diagnostics")).toContainText("streamBufferMs=1000", { timeout: 15_000 });
+  await expect(b.getByTestId("diagnostics")).toContainText('"video:1000"');
+  await expect(b.getByTestId("diagnostics")).toContainText('"audio:1000"');
 });
